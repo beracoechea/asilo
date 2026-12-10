@@ -11,10 +11,10 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
-  DisplayModeToggle,
   DistributionBarsCard,
   ExcelTableCard,
   FindingsPanel,
+  PageHeaderWithViewToggle,
   exportRowsToCsv,
   useViewDisplayMode,
 } from '../components/DataViewPrimitives';
@@ -158,41 +158,48 @@ export function AdminDashboardPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sage-100 text-sage-800 text-xs font-bold mb-2">
-            <ShieldCheck className="w-3.5 h-3.5" />
-            Administración General del Asilo
-          </span>
-          <h2 className="text-2xl font-extrabold text-ink tracking-tight">
-            {activeTenant?.name || 'Panel de Dirección'}
-          </h2>
-          <p className="text-sm text-ink-muted">
+      <PageHeaderWithViewToggle
+        title={
+          <div>
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sage-100 text-sage-800 text-xs font-bold mb-2">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Administración General del Asilo
+            </span>
+            <h2 className="text-2xl font-extrabold text-ink tracking-tight">
+              {activeTenant?.name || 'Panel de Dirección'}
+            </h2>
+          </div>
+        }
+        subtitle={
+          <>
             Residencia activa: <strong>{activeTenant?.code}</strong> · {tenants.length}{' '}
             residencia(s) habilitada(s)
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {canView('users') && (
-            <Link to="/users" className="btn-primary text-xs">
-              <KeyRound className="w-4 h-4" />
-              Gestión de Usuarios y Permisos
-            </Link>
-          )}
-          {residents.length === 0 && canEditAdmin && (
-            <button
-              type="button"
-              onClick={handleSeedDemo}
-              disabled={seedingDemo}
-              className="btn-secondary text-xs"
-            >
-              <Sparkles className="w-4 h-4 text-sage-600" />
-              {seedingDemo ? 'Generando...' : 'Cargar Residentes Demo'}
-            </button>
-          )}
-        </div>
-      </div>
+          </>
+        }
+        mode={displayMode}
+        onModeChange={setDisplayMode}
+        actions={
+          <>
+            {canView('users') && (
+              <Link to="/users" className="btn-primary text-xs">
+                <KeyRound className="w-4 h-4" />
+                Gestión de Usuarios y Permisos
+              </Link>
+            )}
+            {residents.length === 0 && canEditAdmin && (
+              <button
+                type="button"
+                onClick={handleSeedDemo}
+                disabled={seedingDemo}
+                className="btn-secondary text-xs"
+              >
+                <Sparkles className="w-4 h-4 text-sage-600" />
+                {seedingDemo ? 'Generando...' : 'Cargar Residentes Demo'}
+              </button>
+            )}
+          </>
+        }
+      />
 
       {feedback && (
         <div className="p-4 rounded-2xl bg-sage-50 border border-sage-200 text-xs font-bold text-sage-800">
@@ -276,9 +283,6 @@ export function AdminDashboardPage() {
           )}
         </div>
 
-        {tab === 'residences' && (
-          <DisplayModeToggle mode={displayMode} onChange={setDisplayMode} compact />
-        )}
       </div>
 
       {/* Selector visual interno de residencias (Cards / Excel / Métricos) */}

@@ -10,10 +10,10 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
-  DisplayModeToggle,
   DistributionBarsCard,
   ExcelTableCard,
   FindingsPanel,
+  PageHeaderWithViewToggle,
   SortableHeader,
   TimelineProjectionChart,
   exportRowsToCsv,
@@ -318,21 +318,15 @@ export function ResidentsDirectoryPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-extrabold text-ink tracking-tight">
-            Directorio de Adultos Mayores
-          </h2>
-          <p className="text-sm text-ink-muted mt-0.5">
-            {activeTenant?.name ? `${activeTenant.name} · ` : ''}
-            {activeCount} residentes activos
-            {hospitalizedCount > 0 ? ` · ${hospitalizedCount} en hospitalización` : ''}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <DisplayModeToggle mode={displayMode} onChange={setDisplayMode} />
-          {canCreateResident && (
+      <PageHeaderWithViewToggle
+        title="Directorio de Adultos Mayores"
+        subtitle={`${activeTenant?.name ? `${activeTenant.name} · ` : ''}${activeCount} residentes activos${
+          hospitalizedCount > 0 ? ` · ${hospitalizedCount} en hospitalización` : ''
+        }`}
+        mode={displayMode}
+        onModeChange={setDisplayMode}
+        actions={
+          canCreateResident ? (
             <button
               type="button"
               onClick={() => setShowCreateModal(true)}
@@ -341,9 +335,9 @@ export function ResidentsDirectoryPage() {
               <UserPlus className="w-5 h-5" />
               Registrar Adulto Mayor
             </button>
-          )}
-        </div>
-      </div>
+          ) : undefined
+        }
+      />
 
       {/* Barra de búsqueda y filtro de estatus */}
       <div className="card-warm p-4 flex flex-col sm:flex-row gap-3">

@@ -44,7 +44,9 @@ export function ResidentSelectorPage() {
         </div>
 
         {residents.length > 1 && (
-          <DisplayModeToggle mode={displayMode} onChange={setDisplayMode} compact />
+          <div className="pt-0.5 shrink-0">
+            <DisplayModeToggle mode={displayMode} onChange={setDisplayMode} />
+          </div>
         )}
       </div>
 

@@ -2,10 +2,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, FileSpreadsheet, Plus, Printer, Receipt, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
-  DisplayModeToggle,
   DistributionBarsCard,
   ExcelTableCard,
   FindingsPanel,
+  PageHeaderWithViewToggle,
   SortableHeader,
   TimelineProjectionChart,
   exportRowsToCsv,
@@ -282,25 +282,21 @@ export function PaymentsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-extrabold text-ink tracking-tight">
-            {isFamily
-              ? 'Estado de Cuenta y Comprobantes'
-              : 'Módulo de Pagos y Mensualidades'}
-          </h2>
-          <p className="text-sm text-ink-muted mt-0.5">
-            {isFamily
-              ? `Consulta de mensualidades y recibos digitales de ${
-                  selectedResident?.fullName || 'tu familiar'
-                }.`
-              : 'Control administrativo de colegiaturas residenciales, folios y liquidaciones.'}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <DisplayModeToggle mode={displayMode} onChange={setDisplayMode} />
-          {isAdmin && (
+      <PageHeaderWithViewToggle
+        title={
+          isFamily ? 'Estado de Cuenta y Comprobantes' : 'Módulo de Pagos y Mensualidades'
+        }
+        subtitle={
+          isFamily
+            ? `Consulta de mensualidades y recibos digitales de ${
+                selectedResident?.fullName || 'tu familiar'
+              }.`
+            : 'Control administrativo de colegiaturas residenciales, folios y liquidaciones.'
+        }
+        mode={displayMode}
+        onModeChange={setDisplayMode}
+        actions={
+          isAdmin ? (
             <button
               type="button"
               onClick={() => setShowCreate(!showCreate)}
@@ -309,9 +305,9 @@ export function PaymentsPage() {
               <Plus className="w-5 h-5" />
               Registrar Pago / Cargo
             </button>
-          )}
-        </div>
-      </div>
+          ) : undefined
+        }
+      />
 
       {/* Resumen Financiero */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

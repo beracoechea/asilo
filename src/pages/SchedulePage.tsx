@@ -2,10 +2,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Calendar, Check, Clock, MapPin, Plus, User, XCircle } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
-  DisplayModeToggle,
   DistributionBarsCard,
   ExcelTableCard,
   FindingsPanel,
+  PageHeaderWithViewToggle,
   SortableHeader,
   TimelineProjectionChart,
   exportRowsToCsv,
@@ -232,20 +232,16 @@ export function SchedulePage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-extrabold text-ink tracking-tight">
-            Agenda de Citas y Visitas
-          </h2>
-          <p className="text-sm text-ink-muted mt-0.5">
-            {activeTenant?.settings?.visitingHours ||
-              'Consultas geriátricas, terapias y visitas familiares.'}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <DisplayModeToggle mode={displayMode} onChange={setDisplayMode} />
-          {canManage && (
+      <PageHeaderWithViewToggle
+        title="Agenda de Citas y Visitas"
+        subtitle={
+          activeTenant?.settings?.visitingHours ||
+          'Consultas geriátricas, terapias y visitas familiares.'
+        }
+        mode={displayMode}
+        onModeChange={setDisplayMode}
+        actions={
+          canManage ? (
             <button
               type="button"
               onClick={() => setShowForm(!showForm)}
@@ -254,9 +250,9 @@ export function SchedulePage() {
               <Plus className="w-5 h-5" />
               Programar Cita
             </button>
-          )}
-        </div>
-      </div>
+          ) : undefined
+        }
+      />
 
       {showForm && canManage && (
         <form

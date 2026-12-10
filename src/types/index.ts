@@ -39,8 +39,8 @@ export const APP_MODULES_META: Array<{
   },
   {
     key: 'medications',
-    label: 'Inventario de Botiquín, Logística y Kardex',
-    description: 'Inventario logístico con proyección de consumo, fechas de resurtido y Kardex por paciente.',
+    label: 'Inventario · Medicamentos, Higiene y Botiquín',
+    description: 'Medicamentos e insumos de higiene por residente, proyección de consumo y resurtido consolidado a familiares.',
   },
   {
     key: 'notes',
@@ -279,12 +279,38 @@ export type ComparisonPeriod = '1d' | '3d' | '7d' | '30d' | '180d';
 
 export type MedicationRoute = 'oral' | 'sublingual' | 'topical' | 'injectable' | 'inhaled';
 export type MedicationSupplySource = 'family' | 'pharmacy';
+export type InventoryItemCategory = 'medication' | 'hygiene';
+export type HygieneKind =
+  | 'toilet_paper'
+  | 'soap'
+  | 'shampoo'
+  | 'toothpaste'
+  | 'diapers'
+  | 'wipes'
+  | 'lotion'
+  | 'deodorant'
+  | 'other';
+
+export const HYGIENE_KIND_LABELS: Record<HygieneKind, string> = {
+  toilet_paper: 'Papel de baño',
+  soap: 'Jabón',
+  shampoo: 'Shampoo',
+  toothpaste: 'Pasta dental',
+  diapers: 'Pañales / Ropa interior absorbente',
+  wipes: 'Toallitas húmedas',
+  lotion: 'Crema / Loción corporal',
+  deodorant: 'Desodorante',
+  other: 'Otro insumo de higiene',
+};
 
 export interface Medication {
   id: string;
   tenantId: string;
   residentId: string;
   residentName: string;
+  /** Medicamento clínico o insumo de higiene personal vinculado al adulto mayor */
+  category?: InventoryItemCategory;
+  hygieneKind?: HygieneKind;
   name: string;
   dosage: string;
   presentation: string;
@@ -292,6 +318,8 @@ export interface Medication {
   frequency: string;
   scheduleTimes: string[];
   unitsPerDose?: number;
+  /** Consumo diario estimado (útil en higiene cuando no hay horarios fijos) */
+  estimatedDailyUnits?: number;
   unitsPerBox?: number;
   leadTimeDays?: number;
   supplySource?: MedicationSupplySource;

@@ -2,10 +2,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, CheckCircle2, ClipboardCheck, Plus } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
-  DisplayModeToggle,
   DistributionBarsCard,
   ExcelTableCard,
   FindingsPanel,
+  PageHeaderWithViewToggle,
   SortableHeader,
   TimelineProjectionChart,
   exportRowsToCsv,
@@ -226,19 +226,13 @@ export function ShiftHandoffPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-extrabold text-ink tracking-tight">
-            Entrega y Recepción de Turno
-          </h2>
-          <p className="text-sm text-ink-muted mt-0.5">
-            Continuidad clínica de enfermería entre turnos matutino, vespertino y nocturno.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <DisplayModeToggle mode={displayMode} onChange={setDisplayMode} />
-          {canEditHandoff && (
+      <PageHeaderWithViewToggle
+        title="Entrega y Recepción de Turno"
+        subtitle="Continuidad clínica de enfermería entre turnos matutino, vespertino y nocturno."
+        mode={displayMode}
+        onModeChange={setDisplayMode}
+        actions={
+          canEditHandoff ? (
             <button
               type="button"
               onClick={() => setShowForm(!showForm)}
@@ -247,9 +241,9 @@ export function ShiftHandoffPage() {
               <Plus className="w-5 h-5" />
               Registrar Entrega
             </button>
-          )}
-        </div>
-      </div>
+          ) : undefined
+        }
+      />
 
       {showForm && canEditHandoff && (
         <form

@@ -43,28 +43,27 @@ export function useViewDisplayMode(
 export function DisplayModeToggle({
   mode,
   onChange,
-  compact = false,
 }: {
   mode: ViewDisplayMode;
   onChange: (next: ViewDisplayMode) => void;
+  /** @deprecated Ya no se usa texto; se mantiene por compatibilidad de llamadas existentes */
   compact?: boolean;
 }) {
   const options: Array<{
     key: ViewDisplayMode;
     label: string;
-    shortLabel: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
-    { key: 'cards', label: 'Tarjetas', shortLabel: 'Cards', icon: LayoutGrid },
-    { key: 'table', label: 'Lista Excel', shortLabel: 'Excel', icon: Table2 },
-    { key: 'metrics', label: 'Métricos y Proyecciones', shortLabel: 'Métricos', icon: TrendingUp },
+    { key: 'cards', label: 'Vista de tarjetas', icon: LayoutGrid },
+    { key: 'table', label: 'Lista tipo Excel', icon: Table2 },
+    { key: 'metrics', label: 'Métricos y proyecciones', icon: TrendingUp },
   ];
 
   return (
     <div
       role="tablist"
       aria-label="Modo de visualización"
-      className="inline-flex items-center bg-cream-100 p-1 rounded-2xl border border-cream-200 gap-1 shrink-0"
+      className="inline-flex items-center bg-cream-100 p-1 rounded-2xl border border-cream-200 gap-0.5 shrink-0 h-11"
     >
       {options.map((opt) => {
         const Icon = opt.icon;
@@ -75,18 +74,61 @@ export function DisplayModeToggle({
             type="button"
             role="tab"
             aria-selected={active}
+            aria-label={opt.label}
+            title={opt.label}
             onClick={() => onChange(opt.key)}
-            className={`min-h-[38px] px-3 sm:px-3.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition whitespace-nowrap ${
+            className={`w-10 h-9 rounded-xl flex items-center justify-center transition ${
               active
                 ? 'bg-sage-600 text-white shadow-xs'
-                : 'text-ink-muted hover:text-ink hover:bg-white/60'
+                : 'text-ink-muted hover:text-ink hover:bg-white/70'
             }`}
           >
-            <Icon className="w-3.5 h-3.5 shrink-0" />
-            <span>{compact ? opt.shortLabel : opt.label}</span>
+            <Icon className="w-4 h-4" />
           </button>
         );
       })}
+    </div>
+  );
+}
+
+/** Contenedor fijo para el interruptor de vistas: siempre a la derecha del encabezado de página */
+export function PageHeaderWithViewToggle({
+  title,
+  subtitle,
+  mode,
+  onModeChange,
+  actions,
+}: {
+  title: React.ReactNode;
+  subtitle?: React.ReactNode;
+  mode: ViewDisplayMode;
+  onModeChange: (next: ViewDisplayMode) => void;
+  actions?: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-col gap-3 sm:gap-4">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          {typeof title === 'string' ? (
+            <h2 className="text-2xl font-extrabold text-ink tracking-tight">{title}</h2>
+          ) : (
+            title
+          )}
+          {subtitle ? (
+            typeof subtitle === 'string' ? (
+              <p className="text-sm text-ink-muted mt-0.5">{subtitle}</p>
+            ) : (
+              subtitle
+            )
+          ) : null}
+        </div>
+        <div className="pt-0.5 shrink-0">
+          <DisplayModeToggle mode={mode} onChange={onModeChange} />
+        </div>
+      </div>
+      {actions ? (
+        <div className="flex flex-wrap items-center justify-end gap-2.5">{actions}</div>
+      ) : null}
     </div>
   );
 }

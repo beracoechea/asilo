@@ -73,8 +73,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     },
     {
       to: '/medications',
-      label: 'Inventario y Botiquín',
-      shortLabel: 'Botiquín',
+      label: 'Inventario · Meds e Higiene',
+      shortLabel: 'Inventario',
       icon: Pill,
       moduleKey: 'medications',
     },

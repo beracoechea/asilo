@@ -981,14 +981,30 @@ function estimateDosesPerDayFromFrequency(frequency: string, scheduleTimes: stri
     return scheduleTimes.length;
   }
   const f = (frequency || '').toLowerCase();
-  if (f.includes('prn') || f.includes('razón necesaria') || f.includes('dolor')) return 0;
+  if (f.includes('prn') || f.includes('razón necesaria') || f.includes('dolor') || f.includes('eventual')) {
+    return 0;
+  }
   if (f.includes('4 h')) return 6;
   if (f.includes('6 h')) return 4;
   if (f.includes('8 h')) return 3;
   if (f.includes('12 h')) return 2;
-  if (f.includes('24 h') || f.includes('diari')) return 1;
-  if (f.includes('semana')) return 1 / 7;
+  if (f.includes('24 h') || f.includes('diari') || f.includes('cada día') || f.includes('1 por día')) {
+    return 1;
+  }
+  // Higiene / insumos: "Cada N días"
+  const everyN = f.match(/cada\s+(\d+)\s*d[ií]as?/);
+  if (everyN) {
+    const n = Number(everyN[1]);
+    return n > 0 ? 1 / n : 0;
+  }
+  if (f.includes('semana') || f.includes('7 d')) return 1 / 7;
+  if (f.includes('quincena') || f.includes('15 d')) return 1 / 15;
+  if (f.includes('mes') || f.includes('30 d')) return 1 / 30;
   return 1;
+}
+
+export function getInventoryCategory(med: Pick<Medication, 'category'>): 'medication' | 'hygiene' {
+  return med.category === 'hygiene' ? 'hygiene' : 'medication';
 }
 
 export function calculateMedicationForecast(
@@ -1006,7 +1022,12 @@ export function calculateMedicationForecast(
     med.frequency,
     med.scheduleTimes
   );
-  const scheduledDailyUnits = Number((dosesPerDayScheduled * unitsPerDose).toFixed(2));
+  const fromSchedule = Number((dosesPerDayScheduled * unitsPerDose).toFixed(2));
+  const fromEstimate =
+    med.estimatedDailyUnits != null && med.estimatedDailyUnits > 0
+      ? Number(med.estimatedDailyUnits.toFixed(2))
+      : 0;
+  const scheduledDailyUnits = Math.max(fromSchedule, fromEstimate);
 
   // Consumo real observado en últimos 14 días (si existen suficientes registros históricos)
   const windowMs = 14 * 86_400_000;
@@ -1150,9 +1171,13 @@ export async function logMedicationAdministration(params: {
     nextStock <= params.medication.reorderThreshold &&
     params.medication.stockCount > params.medication.reorderThreshold;
 
+  // Solo avisa al personal interno; el familiar recibe UNA lista consolidada cuando enfermería lo solicita
   if (params.status === 'administered' && (crossedLeadThreshold || crossedUnitThreshold)) {
-    const daysText =
-      Number.isFinite(nextDaysLeft) ? ` (~${Math.max(0, Math.round(nextDaysLeft))} días de cobertura)` : '';
+    const daysText = Number.isFinite(nextDaysLeft)
+      ? ` (~${Math.max(0, Math.round(nextDaysLeft))} días de cobertura)`
+      : '';
+    const kindLabel =
+      getInventoryCategory(params.medication) === 'hygiene' ? 'insumo de higiene' : 'medicamento';
 
     await createNotification({
       tenantId: params.tenantId,
@@ -1162,21 +1187,8 @@ export async function logMedicationAdministration(params: {
       targetUserIds: [],
       type: 'medication',
       severity: 'warning',
-      title: `Alerta logística de resurtido · ${params.medication.name}`,
-      body: `Quedan ${nextStock} ${params.medication.unit}${daysText} para ${params.medication.residentName}.`,
-      author: params.author,
-    });
-
-    await createNotification({
-      tenantId: params.tenantId,
-      residentId: params.medication.residentId,
-      residentName: params.medication.residentName,
-      targetAudience: 'linked_family',
-      targetUserIds: params.residentFamilyIds || [],
-      type: 'medication',
-      severity: 'info',
-      title: `Resurtido programado de medicamento`,
-      body: `${params.medication.name} (${params.medication.dosage}) para ${params.medication.residentName} cuenta con ${nextStock} ${params.medication.unit}${daysText}.`,
+      title: `Alerta logística · ${params.medication.name}`,
+      body: `Quedan ${nextStock} ${params.medication.unit}${daysText} de ${kindLabel} para ${params.medication.residentName}. Usa Inventario para enviar la lista consolidada al familiar.`,
       author: params.author,
     });
   }
@@ -1211,30 +1223,122 @@ export async function sendMedicationRestockRequest(params: {
   residentFamilyIds: string[];
   author: AppUser;
 }) {
-  const depletionStr = params.forecast.depletionDateMs
-    ? new Date(params.forecast.depletionDateMs).toLocaleDateString('es-MX', {
-        day: 'numeric',
-        month: 'short',
-      })
-    : 'próximos días';
-
-  const suggestedStr =
-    params.forecast.unitsNeededForCycle > 0
-      ? ` Se sugiere resurtir ${params.forecast.unitsNeededForCycle} ${params.medication.unit} (${params.forecast.boxesNeededForCycle} caja(s) aprox.).`
-      : '';
-
-  await createNotification({
+  // Compatibilidad: redirige a la notificación consolidada de un solo ítem
+  await sendConsolidatedFamilyRestockRequest({
     tenantId: params.tenantId,
     residentId: params.medication.residentId,
     residentName: params.medication.residentName,
+    residentFamilyIds: params.residentFamilyIds,
+    author: params.author,
+    items: [{ medication: params.medication, forecast: params.forecast }],
+  });
+}
+
+export async function sendConsolidatedFamilyRestockRequest(params: {
+  tenantId: string;
+  residentId: string;
+  residentName: string;
+  residentFamilyIds: string[];
+  author: AppUser;
+  items: Array<{ medication: Medication; forecast: MedicationForecast }>;
+}) {
+  if (!params.items.length) {
+    throw new Error('No hay insumos pendientes para solicitar al familiar.');
+  }
+
+  const sorted = [...params.items].sort((a, b) => {
+    const order: Record<LogisticsUrgency, number> = {
+      out_of_stock: 0,
+      critical: 1,
+      reorder_now: 2,
+      upcoming: 3,
+      healthy: 4,
+    };
+    return order[a.forecast.urgency] - order[b.forecast.urgency];
+  });
+
+  const lines = sorted.map((entry, idx) => {
+    const cat = getInventoryCategory(entry.medication) === 'hygiene' ? 'Higiene' : 'Medicamento';
+    const detail =
+      entry.medication.dosage && entry.medication.dosage !== '—'
+        ? ` (${entry.medication.dosage})`
+        : '';
+    const depletion = entry.forecast.depletionDateMs
+      ? new Date(entry.forecast.depletionDateMs).toLocaleDateString('es-MX', {
+          day: 'numeric',
+          month: 'short',
+        })
+      : 'próximos días';
+    const suggest =
+      entry.forecast.unitsNeededForCycle > 0
+        ? ` · llevar ~${entry.forecast.unitsNeededForCycle} ${entry.medication.unit}` +
+          (entry.forecast.boxesNeededForCycle > 0
+            ? ` (${entry.forecast.boxesNeededForCycle} caja/pack)`
+            : '')
+        : '';
+    return `${idx + 1}. [${cat}] ${entry.medication.name}${detail}: quedan ${entry.medication.stockCount} ${entry.medication.unit}, se agota ~${depletion}${suggest}`;
+  });
+
+  const medCount = sorted.filter((i) => getInventoryCategory(i.medication) === 'medication').length;
+  const hygieneCount = sorted.length - medCount;
+  const worst = sorted[0].forecast.urgency;
+  const severity: 'critical' | 'warning' | 'info' =
+    worst === 'out_of_stock' || worst === 'critical' ? 'critical' : 'warning';
+
+  const summaryParts: string[] = [];
+  if (medCount > 0) summaryParts.push(`${medCount} medicamento(s)`);
+  if (hygieneCount > 0) summaryParts.push(`${hygieneCount} de higiene`);
+
+  await createNotification({
+    tenantId: params.tenantId,
+    residentId: params.residentId,
+    residentName: params.residentName,
     targetAudience: 'linked_family',
     targetUserIds: params.residentFamilyIds,
     type: 'medication',
-    severity: params.forecast.urgency === 'out_of_stock' || params.forecast.urgency === 'critical' ? 'critical' : 'warning',
-    title: `Solicitud de resurtido · ${params.medication.name} (${params.medication.dosage})`,
-    body: `Inventario actual de ${params.medication.residentName}: ${params.medication.stockCount} ${params.medication.unit} (consumo de ${params.forecast.effectiveDailyUnits} ${params.medication.unit}/día; cobertura estimada hasta el ${depletionStr}).${suggestedStr}`,
+    severity,
+    title: `Lista de resurtido · ${params.residentName} (${sorted.length} ítems)`,
+    body: `Para ${params.residentName} se solicita reabastecer ${summaryParts.join(' y ')} en una sola entrega:\n${lines.join('\n')}`,
     author: params.author,
   });
+}
+
+/** Registra salida/consumo de un insumo de higiene (o medicamento) sin kardex clínico horario */
+export async function recordSupplyUsage(params: {
+  tenantId: string;
+  item: Medication;
+  unitsUsed: number;
+  notes?: string;
+  author: AppUser;
+}) {
+  const units = Math.max(0.25, Number(params.unitsUsed) || 1);
+  const now = Date.now();
+  const nextStock = Math.max(0, Number((params.item.stockCount - units).toFixed(2)));
+
+  const batch = writeBatch(db);
+  const logRef = doc(collection(db, 'tenants', params.tenantId, 'medicationLogs'));
+  batch.set(logRef, {
+    tenantId: params.tenantId,
+    residentId: params.item.residentId,
+    residentName: params.item.residentName,
+    medicationId: params.item.id,
+    medicationName: params.item.name,
+    dosage: params.item.dosage || '—',
+    scheduledTime: 'Consumo / salida de inventario',
+    unitsConsumed: units,
+    status: 'administered',
+    notes: params.notes?.trim() || 'Salida de inventario registrada',
+    administeredAt: now,
+    administeredBy: params.author.uid,
+    administeredByName: params.author.fullName,
+  } satisfies Omit<MedicationLog, 'id'>);
+
+  batch.update(doc(db, 'tenants', params.tenantId, 'medications', params.item.id), {
+    stockCount: nextStock,
+    updatedAt: now,
+  });
+
+  await batch.commit();
 }
 
 // =========================================================

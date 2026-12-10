@@ -6,22 +6,24 @@ import {
   Boxes,
   CalendarClock,
   Check,
+  Droplets,
   PackagePlus,
   Pill,
   Plus,
   Search,
   Settings2,
   ShoppingCart,
+  Sparkles,
   TrendingDown,
   Users,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
-  DisplayModeToggle,
   DistributionBarsCard,
   ExcelTableCard,
   FindingsPanel,
+  PageHeaderWithViewToggle,
   SortableHeader,
   TimelineProjectionChart,
   exportRowsToCsv,
@@ -31,23 +33,127 @@ import {
 } from '../components/DataViewPrimitives';
 import {
   calculateMedicationForecast,
+  getInventoryCategory,
+  recordSupplyUsage,
   restockMedication,
   saveMedication,
-  sendMedicationRestockRequest,
+  sendConsolidatedFamilyRestockRequest,
   subscribeMedicationLogs,
   subscribeMedications,
   type LogisticsUrgency,
   type MedicationForecast,
 } from '../services/firestore';
 import type {
+  HygieneKind,
+  InventoryItemCategory,
   Medication,
   MedicationLog,
   MedicationRoute,
   MedicationSupplySource,
 } from '../types';
+import { HYGIENE_KIND_LABELS } from '../types';
 
 type LogisticsViewMode = 'by_patient' | 'consolidated';
-type LogisticsFilter = 'all' | 'urgent' | 'week' | 'family' | 'pharmacy';
+type LogisticsFilter =
+  | 'all'
+  | 'urgent'
+  | 'week'
+  | 'family'
+  | 'pharmacy'
+  | 'medication'
+  | 'hygiene';
+
+const HYGIENE_PRESETS: Array<{
+  kind: HygieneKind;
+  name: string;
+  unit: string;
+  unitsPerBox: number;
+  frequency: string;
+  estimatedDailyUnits: number;
+  stock: number;
+  threshold: number;
+}> = [
+  {
+    kind: 'toilet_paper',
+    name: 'Papel de baño',
+    unit: 'rollos',
+    unitsPerBox: 12,
+    frequency: 'Cada 2 días',
+    estimatedDailyUnits: 0.5,
+    stock: 8,
+    threshold: 4,
+  },
+  {
+    kind: 'soap',
+    name: 'Jabón de tocador',
+    unit: 'piezas',
+    unitsPerBox: 6,
+    frequency: 'Cada 5 días',
+    estimatedDailyUnits: 0.2,
+    stock: 4,
+    threshold: 2,
+  },
+  {
+    kind: 'shampoo',
+    name: 'Shampoo',
+    unit: 'botellas',
+    unitsPerBox: 1,
+    frequency: 'Cada 15 días',
+    estimatedDailyUnits: 0.07,
+    stock: 2,
+    threshold: 1,
+  },
+  {
+    kind: 'toothpaste',
+    name: 'Pasta dental',
+    unit: 'tubos',
+    unitsPerBox: 1,
+    frequency: 'Cada 20 días',
+    estimatedDailyUnits: 0.05,
+    stock: 2,
+    threshold: 1,
+  },
+  {
+    kind: 'diapers',
+    name: 'Pañales / Absorbentes',
+    unit: 'piezas',
+    unitsPerBox: 20,
+    frequency: 'Diario',
+    estimatedDailyUnits: 4,
+    stock: 24,
+    threshold: 12,
+  },
+  {
+    kind: 'wipes',
+    name: 'Toallitas húmedas',
+    unit: 'paquetes',
+    unitsPerBox: 1,
+    frequency: 'Cada 3 días',
+    estimatedDailyUnits: 0.35,
+    stock: 3,
+    threshold: 2,
+  },
+  {
+    kind: 'lotion',
+    name: 'Crema corporal',
+    unit: 'frascos',
+    unitsPerBox: 1,
+    frequency: 'Cada 20 días',
+    estimatedDailyUnits: 0.05,
+    stock: 2,
+    threshold: 1,
+  },
+  {
+    kind: 'deodorant',
+    name: 'Desodorante',
+    unit: 'piezas',
+    unitsPerBox: 1,
+    frequency: 'Cada 30 días',
+    estimatedDailyUnits: 0.03,
+    stock: 1,
+    threshold: 1,
+  },
+];
 type MedSortKey =
   | 'urgency'
   | 'resident'
@@ -184,6 +290,8 @@ export function MedicationInventoryPage() {
   const [showConfigModal, setShowConfigModal] = useState(false);
   const [editingMed, setEditingMed] = useState<Medication | null>(null);
   const [formResidentId, setFormResidentId] = useState('');
+  const [formCategory, setFormCategory] = useState<InventoryItemCategory>('medication');
+  const [formHygieneKind, setFormHygieneKind] = useState<HygieneKind>('toilet_paper');
   const [formName, setFormName] = useState('');
   const [formDosage, setFormDosage] = useState('');
   const [formRoute, setFormRoute] = useState<MedicationRoute>('oral');
@@ -191,6 +299,7 @@ export function MedicationInventoryPage() {
   const [formFrequency, setFormFrequency] = useState('Cada 12 horas');
   const [formScheduleTimes, setFormScheduleTimes] = useState('08:00, 20:00');
   const [formUnitsPerDose, setFormUnitsPerDose] = useState('1');
+  const [formEstimatedDaily, setFormEstimatedDaily] = useState('0.5');
   const [formUnitsPerBox, setFormUnitsPerBox] = useState('30');
   const [formLeadTimeDays, setFormLeadTimeDays] = useState('5');
   const [formSupplySource, setFormSupplySource] = useState<MedicationSupplySource>('family');
@@ -198,6 +307,7 @@ export function MedicationInventoryPage() {
   const [formReorderThreshold, setFormReorderThreshold] = useState('10');
   const [formInstructions, setFormInstructions] = useState('');
   const [savingConfig, setSavingConfig] = useState(false);
+  const [sendingBundleId, setSendingBundleId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!activeTenantId) return;
@@ -282,16 +392,62 @@ export function MedicationInventoryPage() {
         if ((med.supplySource || 'family') !== 'family') return false;
       } else if (filter === 'pharmacy') {
         if (med.supplySource !== 'pharmacy') return false;
+      } else if (filter === 'medication') {
+        if (getInventoryCategory(med) !== 'medication') return false;
+      } else if (filter === 'hygiene') {
+        if (getInventoryCategory(med) !== 'hygiene') return false;
       }
 
       if (!q) return true;
       return (
         med.name.toLowerCase().includes(q) ||
         med.residentName.toLowerCase().includes(q) ||
-        med.dosage.toLowerCase().includes(q)
+        (med.dosage || '').toLowerCase().includes(q) ||
+        (med.hygieneKind ? HYGIENE_KIND_LABELS[med.hygieneKind].toLowerCase().includes(q) : false)
       );
     });
   }, [enrichedItems, filter, search]);
+
+  /** Listas consolidadas: todo lo pendiente de abasto familiar por adulto mayor */
+  const familyRestockBundles = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        residentId: string;
+        residentName: string;
+        roomNumber: string;
+        familyUserIds: string[];
+        items: EnrichedMedicationItem[];
+      }
+    >();
+
+    for (const item of enrichedItems) {
+      if ((item.med.supplySource || 'family') !== 'family') continue;
+      if (
+        item.forecast.urgency !== 'out_of_stock' &&
+        item.forecast.urgency !== 'critical' &&
+        item.forecast.urgency !== 'reorder_now' &&
+        item.forecast.urgency !== 'upcoming'
+      ) {
+        continue;
+      }
+
+      const existing = map.get(item.med.residentId);
+      if (existing) {
+        existing.items.push(item);
+      } else {
+        map.set(item.med.residentId, {
+          residentId: item.med.residentId,
+          residentName: item.med.residentName,
+          roomNumber: item.roomNumber,
+          familyUserIds: item.familyUserIds,
+          items: [item],
+        });
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) => b.items.length - a.items.length);
+  }, [enrichedItems]);
 
   const sortedTableItems = useMemo(() => {
     const factor = sortDir === 'asc' ? 1 : -1;
@@ -521,10 +677,11 @@ export function MedicationInventoryPage() {
         .slice(0, 10)}`,
       [
         'Estado Logístico',
+        'Categoría',
         'Habitación',
         'Adulto Mayor',
-        'Medicamento',
-        'Dosis',
+        'Ítem',
+        'Detalle / Dosis',
         'Origen Abasto',
         'Frecuencia',
         'Consumo Diario',
@@ -538,10 +695,11 @@ export function MedicationInventoryPage() {
       ],
       sortedTableItems.map(({ med, forecast, roomNumber }) => [
         URGENCY_META[forecast.urgency].label,
+        getInventoryCategory(med) === 'hygiene' ? 'Higiene' : 'Medicamento',
         roomNumber,
         med.residentName,
         med.name,
-        med.dosage,
+        med.dosage || '—',
         (med.supplySource || 'family') === 'family' ? 'Familiar' : 'Farmacia Asilo',
         med.frequency,
         forecast.effectiveDailyUnits,
@@ -556,35 +714,63 @@ export function MedicationInventoryPage() {
     );
   };
 
-  const openCreateModal = () => {
+  const applyHygienePreset = (kind: HygieneKind) => {
+    const preset = HYGIENE_PRESETS.find((p) => p.kind === kind) || HYGIENE_PRESETS[0];
+    setFormHygieneKind(preset.kind);
+    setFormName(preset.name);
+    setFormDosage('—');
+    setFormUnit(preset.unit);
+    setFormFrequency(preset.frequency);
+    setFormScheduleTimes('');
+    setFormUnitsPerDose('1');
+    setFormEstimatedDaily(String(preset.estimatedDailyUnits));
+    setFormUnitsPerBox(String(preset.unitsPerBox));
+    setFormStockCount(String(preset.stock));
+    setFormReorderThreshold(String(preset.threshold));
+    setFormSupplySource('family');
+    setFormLeadTimeDays('5');
+  };
+
+  const openCreateModal = (preferredCategory: InventoryItemCategory = 'medication') => {
     setEditingMed(null);
     setFormResidentId(residents[0]?.id || '');
-    setFormName('');
-    setFormDosage('');
-    setFormRoute('oral');
-    setFormUnit('tabletas');
-    setFormFrequency('Cada 12 horas');
-    setFormScheduleTimes('08:00, 20:00');
-    setFormUnitsPerDose('1');
-    setFormUnitsPerBox('30');
-    setFormLeadTimeDays('5');
-    setFormSupplySource('family');
-    setFormStockCount('30');
-    setFormReorderThreshold('10');
-    setFormInstructions('');
+    setFormCategory(preferredCategory);
+    if (preferredCategory === 'hygiene') {
+      applyHygienePreset('toilet_paper');
+      setFormInstructions('');
+    } else {
+      setFormHygieneKind('toilet_paper');
+      setFormName('');
+      setFormDosage('');
+      setFormRoute('oral');
+      setFormUnit('tabletas');
+      setFormFrequency('Cada 12 horas');
+      setFormScheduleTimes('08:00, 20:00');
+      setFormUnitsPerDose('1');
+      setFormEstimatedDaily('0');
+      setFormUnitsPerBox('30');
+      setFormLeadTimeDays('5');
+      setFormSupplySource('family');
+      setFormStockCount('30');
+      setFormReorderThreshold('10');
+      setFormInstructions('');
+    }
     setShowConfigModal(true);
   };
 
   const openEditModal = (med: Medication) => {
     setEditingMed(med);
     setFormResidentId(med.residentId);
+    setFormCategory(getInventoryCategory(med));
+    setFormHygieneKind(med.hygieneKind || 'other');
     setFormName(med.name);
     setFormDosage(med.dosage);
-    setFormRoute(med.route);
+    setFormRoute(med.route || 'oral');
     setFormUnit(med.unit);
     setFormFrequency(med.frequency);
-    setFormScheduleTimes(med.scheduleTimes.join(', '));
+    setFormScheduleTimes((med.scheduleTimes || []).join(', '));
     setFormUnitsPerDose(String(med.unitsPerDose || 1));
+    setFormEstimatedDaily(String(med.estimatedDailyUnits ?? 0));
     setFormUnitsPerBox(String(med.unitsPerBox || 30));
     setFormLeadTimeDays(String(med.leadTimeDays ?? 5));
     setFormSupplySource(med.supplySource || 'family');
@@ -602,15 +788,22 @@ export function MedicationInventoryPage() {
 
     setSavingConfig(true);
     try {
-      const times = formScheduleTimes
-        .split(',')
-        .map((t) => t.trim())
-        .filter(Boolean);
+      const isHygiene = formCategory === 'hygiene';
+      const times = isHygiene
+        ? []
+        : formScheduleTimes
+            .split(',')
+            .map((t) => t.trim())
+            .filter(Boolean);
       const upd = Math.max(0.25, Number(formUnitsPerDose) || 1);
+      const estimatedDaily = Math.max(0, Number(formEstimatedDaily) || 0);
       const lead = Math.max(1, Number(formLeadTimeDays) || 5);
+      const dailyForThreshold = isHygiene
+        ? estimatedDaily || upd / 5
+        : Math.max((times.length || 1) * upd, estimatedDaily);
       const autoThreshold = Math.max(
         Number(formReorderThreshold) || 0,
-        Math.ceil((times.length || 1) * upd * lead)
+        Math.ceil(dailyForThreshold * lead)
       );
 
       await saveMedication(
@@ -618,20 +811,25 @@ export function MedicationInventoryPage() {
         {
           residentId: res.id,
           residentName: res.fullName,
+          category: formCategory,
+          hygieneKind: isHygiene ? formHygieneKind : undefined,
           name: formName.trim(),
-          dosage: formDosage.trim(),
+          dosage: isHygiene ? formDosage.trim() || '—' : formDosage.trim(),
           presentation: formUnit.trim(),
-          route: formRoute,
+          route: isHygiene ? 'topical' : formRoute,
           frequency: formFrequency.trim(),
           scheduleTimes: times,
           unitsPerDose: upd,
+          estimatedDailyUnits: isHygiene || estimatedDaily > 0 ? estimatedDaily : undefined,
           unitsPerBox: Math.max(1, Number(formUnitsPerBox) || 30),
           leadTimeDays: lead,
           supplySource: formSupplySource,
           stockCount: Math.max(0, Number(formStockCount) || 0),
           reorderThreshold: autoThreshold,
           unit: formUnit.trim(),
-          prescribedBy: editingMed?.prescribedBy || res.primaryDoctor || 'Médico Tratante',
+          prescribedBy: isHygiene
+            ? editingMed?.prescribedBy || 'Enfermería / Cuidado diario'
+            : editingMed?.prescribedBy || res.primaryDoctor || 'Médico Tratante',
           instructions: formInstructions.trim(),
           lastRestockedAt: editingMed?.lastRestockedAt,
           lastRestockedUnits: editingMed?.lastRestockedUnits,
@@ -644,7 +842,7 @@ export function MedicationInventoryPage() {
       setFeedback(
         editingMed
           ? `Parámetros logísticos actualizados para ${formName}.`
-          : `${formName} registrado en el inventario logístico de ${res.fullName}.`
+          : `${formName} (${isHygiene ? 'higiene' : 'medicamento'}) registrado para ${res.fullName}.`
       );
     } finally {
       setSavingConfig(false);
@@ -693,43 +891,93 @@ export function MedicationInventoryPage() {
     }
   };
 
-  const handleNotifyFamilyRestock = async (item: EnrichedMedicationItem) => {
+  const handleSendConsolidatedFamilyList = async (residentId: string) => {
     if (!activeTenantId || !profile || !canEditMeds) return;
-    await sendMedicationRestockRequest({
+
+    const bundle = familyRestockBundles.find((b) => b.residentId === residentId);
+    const fallbackItems = enrichedItems.filter(
+      (i) =>
+        i.med.residentId === residentId &&
+        (i.med.supplySource || 'family') === 'family' &&
+        (i.forecast.urgency === 'out_of_stock' ||
+          i.forecast.urgency === 'critical' ||
+          i.forecast.urgency === 'reorder_now' ||
+          i.forecast.urgency === 'upcoming')
+    );
+    const items = bundle?.items?.length ? bundle.items : fallbackItems;
+    if (!items.length) {
+      setFeedback('No hay insumos pendientes de abasto familiar para este adulto mayor.');
+      return;
+    }
+
+    setSendingBundleId(residentId);
+    try {
+      await sendConsolidatedFamilyRestockRequest({
+        tenantId: activeTenantId,
+        residentId,
+        residentName: items[0].med.residentName,
+        residentFamilyIds: items[0].familyUserIds,
+        author: profile,
+        items: items.map((i) => ({ medication: i.med, forecast: i.forecast })),
+      });
+      const meds = items.filter((i) => getInventoryCategory(i.med) === 'medication').length;
+      const hyg = items.length - meds;
+      setFeedback(
+        `Lista consolidada enviada a familiares de ${items[0].med.residentName}: ${items.length} ítems` +
+          (meds ? ` · ${meds} medicamento(s)` : '') +
+          (hyg ? ` · ${hyg} de higiene` : '') +
+          '. Una sola notificación.'
+      );
+    } finally {
+      setSendingBundleId(null);
+    }
+  };
+
+  const handleRecordHygieneUsage = async (item: EnrichedMedicationItem) => {
+    if (!activeTenantId || !profile || !canEditMeds) return;
+    const units = item.forecast.unitsPerDose || 1;
+    await recordSupplyUsage({
       tenantId: activeTenantId,
-      medication: item.med,
-      forecast: item.forecast,
-      residentFamilyIds: item.familyUserIds,
+      item: item.med,
+      unitsUsed: units,
+      notes: 'Salida de higiene / consumo diario',
       author: profile,
     });
     setFeedback(
-      `Aviso de resurtido enviado al apartado familiar de ${item.med.residentName} con el cálculo de cobertura.`
+      `Se descontaron ${units} ${item.med.unit} de ${item.med.name} (${item.med.residentName}).`
     );
   };
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-extrabold text-ink tracking-tight">
-            Inventario Logístico de Medicamentos y Botiquín
-          </h2>
-          <p className="text-sm text-ink-muted mt-0.5">
-            {activeTenant?.name ? `${activeTenant.name} · ` : ''}
-            Proyección automática de consumo diario, fechas estimadas de agotamiento y planeación de resurtido.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <DisplayModeToggle mode={displayMode} onChange={setDisplayMode} />
-          {canEditMeds && residents.length > 0 && (
-            <button type="button" onClick={openCreateModal} className="btn-primary shrink-0">
-              <Plus className="w-5 h-5" />
-              Alta en Inventario
-            </button>
-          )}
-        </div>
-      </div>
+      <PageHeaderWithViewToggle
+        title="Inventario · Medicamentos, Higiene y Botiquín"
+        subtitle={`${activeTenant?.name ? `${activeTenant.name} · ` : ''}Medicamentos e insumos de higiene por adulto mayor, con proyección de agotamiento y una sola lista de resurtido al familiar.`}
+        mode={displayMode}
+        onModeChange={setDisplayMode}
+        actions={
+          canEditMeds && residents.length > 0 ? (
+            <>
+              <button
+                type="button"
+                onClick={() => openCreateModal('hygiene')}
+                className="btn-secondary shrink-0"
+              >
+                <Droplets className="w-4 h-4 text-sage-700" />
+                Alta Higiene
+              </button>
+              <button
+                type="button"
+                onClick={() => openCreateModal('medication')}
+                className="btn-primary shrink-0"
+              >
+                <Plus className="w-5 h-5" />
+                Alta Medicamento
+              </button>
+            </>
+          ) : undefined
+        }
+      />
 
       {feedback && (
         <div className="p-3.5 rounded-2xl bg-sage-50 border border-sage-200 text-xs font-bold text-sage-800 flex items-center justify-between gap-3">
@@ -742,6 +990,62 @@ export function MedicationInventoryPage() {
             <X className="w-4 h-4" />
           </button>
         </div>
+      )}
+
+      {/* Listas consolidadas: una sola notificación por adulto mayor */}
+      {canEditMeds && familyRestockBundles.length > 0 && displayMode !== 'metrics' && (
+        <section className="card-warm p-5 border-2 border-sage-200 bg-sage-50/40 space-y-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-sage-600 text-white flex items-center justify-center shrink-0">
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-extrabold text-ink">
+                Listas consolidadas para familiares
+              </h3>
+              <p className="text-xs text-ink-muted mt-0.5">
+                Envía en <strong>una sola notificación</strong> todos los medicamentos e insumos de higiene que cada adulto mayor necesita resurtir, sin saturar al familiar.
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            {familyRestockBundles.map((bundle) => {
+              const meds = bundle.items.filter(
+                (i) => getInventoryCategory(i.med) === 'medication'
+              ).length;
+              const hyg = bundle.items.length - meds;
+              return (
+                <div
+                  key={bundle.residentId}
+                  className="p-3.5 rounded-2xl bg-white border border-cream-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-extrabold text-ink">
+                      Hab. {bundle.roomNumber} · {bundle.residentName}
+                    </p>
+                    <p className="text-xs text-ink-muted mt-0.5">
+                      {bundle.items.length} ítems pendientes
+                      {meds ? ` · ${meds} medicamento(s)` : ''}
+                      {hyg ? ` · ${hyg} de higiene` : ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={sendingBundleId === bundle.residentId}
+                    onClick={() => handleSendConsolidatedFamilyList(bundle.residentId)}
+                    className="btn-primary !min-h-[40px] !py-2 !px-4 text-xs shrink-0"
+                  >
+                    <BellRing className="w-4 h-4" />
+                    {sendingBundleId === bundle.residentId
+                      ? 'Enviando...'
+                      : 'Enviar lista única'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       {/* KPIs de Planeación Logística */}
@@ -862,15 +1166,17 @@ export function MedicationInventoryPage() {
           </div>
 
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
-            {(
-              [
-                { id: 'all', label: 'Todos' },
-                { id: 'urgent', label: `Urgentes (${kpis.urgentCount})` },
-                { id: 'week', label: 'Esta semana' },
-                { id: 'family', label: 'Abasto Familiar' },
-                { id: 'pharmacy', label: 'Compra Asilo' },
-              ] as const
-            ).map((f) => (
+              {(
+                [
+                  { id: 'all', label: 'Todos' },
+                  { id: 'medication', label: 'Medicamentos' },
+                  { id: 'hygiene', label: 'Higiene' },
+                  { id: 'urgent', label: `Urgentes (${kpis.urgentCount})` },
+                  { id: 'week', label: 'Esta semana' },
+                  { id: 'family', label: 'Abasto Familiar' },
+                  { id: 'pharmacy', label: 'Compra Asilo' },
+                ] as const
+              ).map((f) => (
               <button
                 key={f.id}
                 type="button"
@@ -920,6 +1226,15 @@ export function MedicationInventoryPage() {
                         >
                           {uMeta.label}
                         </span>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-lg text-xs font-bold ${
+                            getInventoryCategory(med) === 'hygiene'
+                              ? 'bg-amber-50 text-amber-900 border border-amber-200'
+                              : 'bg-sage-50 text-sage-800 border border-sage-200'
+                          }`}
+                        >
+                          {getInventoryCategory(med) === 'hygiene' ? 'Higiene' : 'Medicamento'}
+                        </span>
                         <span className="px-2.5 py-0.5 rounded-lg bg-cream-100 text-ink text-xs font-bold">
                           {(med.supplySource || 'family') === 'family'
                             ? 'Abasto Familiar'
@@ -934,15 +1249,25 @@ export function MedicationInventoryPage() {
                       </div>
 
                       <h3 className="text-lg font-extrabold text-ink flex items-center gap-2">
-                        <Pill className="w-4 h-4 text-sage-600 shrink-0" />
+                        {getInventoryCategory(med) === 'hygiene' ? (
+                          <Droplets className="w-4 h-4 text-amber-700 shrink-0" />
+                        ) : (
+                          <Pill className="w-4 h-4 text-sage-600 shrink-0" />
+                        )}
                         <span>
-                          {med.name} · <span className="text-sage-700">{med.dosage}</span>
+                          {med.name}
+                          {med.dosage && med.dosage !== '—' ? (
+                            <>
+                              {' '}
+                              · <span className="text-sage-700">{med.dosage}</span>
+                            </>
+                          ) : null}
                         </span>
                       </h3>
 
                       <p className="text-xs text-ink-muted">
                         Pauta: <strong>{med.frequency}</strong>
-                        {med.scheduleTimes.length > 0
+                        {(med.scheduleTimes || []).length > 0
                           ? ` (${med.scheduleTimes.join(', ')})`
                           : ''}
                         {' · '}
@@ -1032,14 +1357,27 @@ export function MedicationInventoryPage() {
                           Registrar Entrada / Conteo
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={() => handleNotifyFamilyRestock(item)}
-                          className="btn-secondary !min-h-[38px] !py-1.5 !px-3.5 text-xs"
-                        >
-                          <BellRing className="w-3.5 h-3.5 text-sage-700" />
-                          Solicitar Resurtido a Familiar
-                        </button>
+                        {(med.supplySource || 'family') === 'family' && (
+                          <button
+                            type="button"
+                            disabled={sendingBundleId === med.residentId}
+                            onClick={() => handleSendConsolidatedFamilyList(med.residentId)}
+                            className="btn-secondary !min-h-[38px] !py-1.5 !px-3.5 text-xs"
+                          >
+                            <BellRing className="w-3.5 h-3.5 text-sage-700" />
+                            Enviar lista consolidada
+                          </button>
+                        )}
+                        {getInventoryCategory(med) === 'hygiene' && (
+                          <button
+                            type="button"
+                            onClick={() => handleRecordHygieneUsage(item)}
+                            className="btn-secondary !min-h-[38px] !py-1.5 !px-3.5 text-xs"
+                          >
+                            <Droplets className="w-3.5 h-3.5 text-sage-700" />
+                            Registrar consumo
+                          </button>
+                        )}
                       </div>
 
                       <button
@@ -1318,14 +1656,16 @@ export function MedicationInventoryPage() {
                       >
                         + Stock
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleNotifyFamilyRestock(item)}
-                        className="px-2 py-1 rounded-lg bg-cream-100 text-ink text-[11px] font-bold hover:bg-cream-200"
-                        title="Solicitar resurtido a familiar"
-                      >
-                        Avisar
-                      </button>
+                      {(med.supplySource || 'family') === 'family' && (
+                        <button
+                          type="button"
+                          onClick={() => handleSendConsolidatedFamilyList(med.residentId)}
+                          className="px-2 py-1 rounded-lg bg-cream-100 text-ink text-[11px] font-bold hover:bg-cream-200"
+                          title="Enviar lista consolidada al familiar"
+                        >
+                          Lista
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => openEditModal(med)}
@@ -1516,11 +1856,13 @@ export function MedicationInventoryPage() {
               <div>
                 <h3 className="text-lg font-extrabold text-ink">
                   {editingMed
-                    ? 'Configuración Logística de Medicamento'
+                    ? 'Configuración Logística de Inventario'
+                    : formCategory === 'hygiene'
+                    ? 'Registrar Insumo de Higiene'
                     : 'Registrar Medicamento en Inventario'}
                 </h3>
                 <p className="text-xs text-ink-muted">
-                  Define consumo por toma, tamaño de caja y días de anticipación para calcular el resurtido exacto.
+                  Vinculado al adulto mayor. Define consumo, empaque y anticipación para proyectar el resurtido.
                 </p>
               </div>
               <button
@@ -1533,42 +1875,107 @@ export function MedicationInventoryPage() {
             </div>
 
             <form onSubmit={handleSaveConfig} className="space-y-4">
-              <div>
-                <label className="label-warm">Adulto Mayor</label>
-                <select
-                  value={formResidentId}
-                  onChange={(e) => setFormResidentId(e.target.value)}
-                  disabled={Boolean(editingMed)}
-                  className="input-warm font-bold"
-                >
-                  {residents.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      Hab. {r.roomNumber} · {r.fullName}
-                    </option>
-                  ))}
-                </select>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="label-warm">Adulto Mayor</label>
+                  <select
+                    value={formResidentId}
+                    onChange={(e) => setFormResidentId(e.target.value)}
+                    disabled={Boolean(editingMed)}
+                    className="input-warm font-bold"
+                  >
+                    {residents.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        Hab. {r.roomNumber} · {r.fullName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="label-warm">Categoría</label>
+                  <div className="grid grid-cols-2 gap-1.5 bg-cream-100 p-1 rounded-xl border border-cream-200">
+                    <button
+                      type="button"
+                      disabled={Boolean(editingMed)}
+                      onClick={() => {
+                        setFormCategory('medication');
+                        setFormUnit('tabletas');
+                        setFormFrequency('Cada 12 horas');
+                        setFormScheduleTimes('08:00, 20:00');
+                        setFormDosage('');
+                        setFormEstimatedDaily('0');
+                      }}
+                      className={`min-h-[40px] rounded-lg text-xs font-extrabold ${
+                        formCategory === 'medication'
+                          ? 'bg-white text-ink shadow-xs'
+                          : 'text-ink-muted'
+                      }`}
+                    >
+                      Medicamento
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(editingMed)}
+                      onClick={() => {
+                        setFormCategory('hygiene');
+                        applyHygienePreset(formHygieneKind);
+                      }}
+                      className={`min-h-[40px] rounded-lg text-xs font-extrabold ${
+                        formCategory === 'hygiene'
+                          ? 'bg-white text-ink shadow-xs'
+                          : 'text-ink-muted'
+                      }`}
+                    >
+                      Higiene
+                    </button>
+                  </div>
+                </div>
               </div>
+
+              {formCategory === 'hygiene' && (
+                <div>
+                  <label className="label-warm">Tipo de higiene (atajo)</label>
+                  <select
+                    value={formHygieneKind}
+                    onChange={(e) => applyHygienePreset(e.target.value as HygieneKind)}
+                    className="input-warm font-bold"
+                  >
+                    {(Object.keys(HYGIENE_KIND_LABELS) as HygieneKind[]).map((k) => (
+                      <option key={k} value={k}>
+                        {HYGIENE_KIND_LABELS[k]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">
-                  <label className="label-warm">Nombre del medicamento</label>
+                  <label className="label-warm">
+                    {formCategory === 'hygiene' ? 'Nombre del insumo' : 'Nombre del medicamento'}
+                  </label>
                   <input
                     type="text"
                     required
                     value={formName}
                     onChange={(e) => setFormName(e.target.value)}
-                    placeholder="Ej. Losartán / Apixabán"
+                    placeholder={
+                      formCategory === 'hygiene'
+                        ? 'Ej. Papel de baño / Shampoo'
+                        : 'Ej. Losartán / Apixabán'
+                    }
                     className="input-warm"
                   />
                 </div>
                 <div>
-                  <label className="label-warm">Gramaje / Dosis</label>
+                  <label className="label-warm">
+                    {formCategory === 'hygiene' ? 'Presentación' : 'Gramaje / Dosis'}
+                  </label>
                   <input
                     type="text"
-                    required
                     value={formDosage}
                     onChange={(e) => setFormDosage(e.target.value)}
-                    placeholder="50 mg"
+                    placeholder={formCategory === 'hygiene' ? 'Ej. rollo doble hoja' : '50 mg'}
                     className="input-warm"
                   />
                 </div>
@@ -1576,32 +1983,54 @@ export function MedicationInventoryPage() {
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="label-warm">Frecuencia</label>
+                  <label className="label-warm">
+                    {formCategory === 'hygiene' ? 'Ritmo de consumo' : 'Frecuencia'}
+                  </label>
                   <input
                     type="text"
                     value={formFrequency}
                     onChange={(e) => setFormFrequency(e.target.value)}
-                    placeholder="Cada 12 horas"
+                    placeholder={
+                      formCategory === 'hygiene' ? 'Cada 2 días / Diario' : 'Cada 12 horas'
+                    }
                     className="input-warm"
                   />
                 </div>
-                <div>
-                  <label className="label-warm">Horarios diarios (coma)</label>
-                  <input
-                    type="text"
-                    value={formScheduleTimes}
-                    onChange={(e) => setFormScheduleTimes(e.target.value)}
-                    placeholder="08:00, 20:00"
-                    className="input-warm"
-                  />
-                </div>
+                {formCategory === 'medication' ? (
+                  <div>
+                    <label className="label-warm">Horarios diarios (coma)</label>
+                    <input
+                      type="text"
+                      value={formScheduleTimes}
+                      onChange={(e) => setFormScheduleTimes(e.target.value)}
+                      placeholder="08:00, 20:00"
+                      className="input-warm"
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="label-warm">Consumo estimado / día</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      value={formEstimatedDaily}
+                      onChange={(e) => setFormEstimatedDaily(e.target.value)}
+                      className="input-warm"
+                    />
+                  </div>
+                )}
                 <div className="col-span-2 sm:col-span-1">
                   <label className="label-warm">Unidad de control</label>
                   <input
                     type="text"
                     value={formUnit}
                     onChange={(e) => setFormUnit(e.target.value)}
-                    placeholder="tabletas / cápsulas / ml"
+                    placeholder={
+                      formCategory === 'hygiene'
+                        ? 'rollos / piezas / botellas'
+                        : 'tabletas / cápsulas / ml'
+                    }
                     className="input-warm"
                   />
                 </div>
@@ -1657,7 +2086,11 @@ export function MedicationInventoryPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div
+                  className={`grid grid-cols-1 ${
+                    formCategory === 'medication' ? 'sm:grid-cols-2' : ''
+                  } gap-3`}
+                >
                   <div>
                     <label className="label-warm">Responsable de abasto</label>
                     <select
@@ -1671,20 +2104,22 @@ export function MedicationInventoryPage() {
                       <option value="pharmacy">Compra directa del Asilo / Farmacia</option>
                     </select>
                   </div>
-                  <div>
-                    <label className="label-warm">Vía de administración</label>
-                    <select
-                      value={formRoute}
-                      onChange={(e) => setFormRoute(e.target.value as MedicationRoute)}
-                      className="input-warm bg-white"
-                    >
-                      <option value="oral">Oral</option>
-                      <option value="sublingual">Sublingual</option>
-                      <option value="topical">Tópica</option>
-                      <option value="injectable">Inyectable / SC</option>
-                      <option value="inhaled">Inhalada</option>
-                    </select>
-                  </div>
+                  {formCategory === 'medication' && (
+                    <div>
+                      <label className="label-warm">Vía de administración</label>
+                      <select
+                        value={formRoute}
+                        onChange={(e) => setFormRoute(e.target.value as MedicationRoute)}
+                        className="input-warm bg-white"
+                      >
+                        <option value="oral">Oral</option>
+                        <option value="sublingual">Sublingual</option>
+                        <option value="topical">Tópica</option>
+                        <option value="injectable">Inyectable / SC</option>
+                        <option value="inhaled">Inhalada</option>
+                      </select>
+                    </div>
+                  )}
                 </div>
               </div>
 

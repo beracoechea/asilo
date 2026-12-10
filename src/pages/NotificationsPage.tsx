@@ -12,10 +12,10 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
-  DisplayModeToggle,
   DistributionBarsCard,
   ExcelTableCard,
   FindingsPanel,
+  PageHeaderWithViewToggle,
   SortableHeader,
   TimelineProjectionChart,
   exportRowsToCsv,
@@ -277,41 +277,36 @@ export function NotificationsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-extrabold text-ink tracking-tight">
-            Centro de Notificaciones y Alertas
-          </h2>
-          <p className="text-sm text-ink-muted mt-0.5">
-            Avisos en tiempo real y Push Notifications (FCM) aislados por residencia y rol.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <DisplayModeToggle mode={displayMode} onChange={setDisplayMode} />
-          <button
-            type="button"
-            onClick={handleEnablePush}
-            className="btn-secondary text-xs"
-          >
-            <BellRing className="w-4 h-4 text-sage-600" />
-            {getNotificationPermissionState() === 'granted'
-              ? 'Sincronizar Push'
-              : 'Activar Push'}
-          </button>
-
-          {canSend && (
+      <PageHeaderWithViewToggle
+        title="Centro de Notificaciones y Alertas"
+        subtitle="Avisos en tiempo real y Push Notifications (FCM) aislados por residencia y rol."
+        mode={displayMode}
+        onModeChange={setDisplayMode}
+        actions={
+          <>
             <button
               type="button"
-              onClick={() => setShowCompose(!showCompose)}
-              className="btn-primary text-xs"
+              onClick={handleEnablePush}
+              className="btn-secondary text-xs"
             >
-              <Send className="w-4 h-4" />
-              Enviar Aviso
+              <BellRing className="w-4 h-4 text-sage-600" />
+              {getNotificationPermissionState() === 'granted'
+                ? 'Sincronizar Push'
+                : 'Activar Push'}
             </button>
-          )}
-        </div>
-      </div>
+            {canSend && (
+              <button
+                type="button"
+                onClick={() => setShowCompose(!showCompose)}
+                className="btn-primary text-xs"
+              >
+                <Send className="w-4 h-4" />
+                Enviar Aviso
+              </button>
+            )}
+          </>
+        }
+      />
 
       {pushMsg && (
         <div className="p-3.5 rounded-2xl bg-sage-50 border border-sage-200 text-xs font-semibold text-sage-800">
