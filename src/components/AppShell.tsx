@@ -328,7 +328,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <p className="text-xs text-ink-muted truncate">
                   {profile.role === 'family' && selectedResident
                     ? `Adulto mayor: ${selectedResident.fullName} · Hab. ${selectedResident.roomNumber}`
-                    : activeTenant?.address || profile.email}
+                    : activeTenant?.address || profile.email || profile.phone}
                 </p>
               </div>
             </div>

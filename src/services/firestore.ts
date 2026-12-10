@@ -1,11 +1,3 @@
-import { initializeApp, getApps } from 'firebase/app';
-import {
-  getAuth,
-  createUserWithEmailAndPassword,
-  signOut as firebaseSignOut,
-  inMemoryPersistence,
-  setPersistence,
-} from 'firebase/auth';
 import {
   collection,
   doc,
@@ -25,11 +17,12 @@ import {
   arrayRemove,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { db, firebaseConfig } from '../lib/firebase';
+import { db } from '../lib/firebase';
 import type {
   Tenant,
   TenantSettings,
   AppUser,
+  UserInvite,
   UserRole,
   Resident,
   VitalRecord,
@@ -92,10 +85,79 @@ export function saveKnownTenantsCache(tenants: Tenant[]) {
 // Usuarios y Residencias (Multi-tenant)
 // =========================================================
 
+export function normalizePhoneE164(countryCode: string, rawPhone: string): string {
+  const trimmed = rawPhone.trim();
+  if (trimmed.startsWith('+')) {
+    return `+${trimmed.slice(1).replace(/\D/g, '')}`;
+  }
+  const cleanPrefix = countryCode.startsWith('+')
+    ? `+${countryCode.slice(1).replace(/\D/g, '')}`
+    : `+${countryCode.replace(/\D/g, '')}`;
+  const digits = trimmed.replace(/\D/g, '');
+  return `${cleanPrefix}${digits}`;
+}
+
 export async function getUserProfile(uid: string): Promise<AppUser | null> {
   const snap = await getDoc(doc(db, 'users', uid));
   if (!snap.exists()) return null;
   return { uid: snap.id, ...(snap.data() as Omit<AppUser, 'uid'>) };
+}
+
+export async function resolveOrClaimUserProfile(fbUser: {
+  uid: string;
+  email?: string | null;
+  phoneNumber?: string | null;
+  displayName?: string | null;
+}): Promise<AppUser | null> {
+  const existing = await getUserProfile(fbUser.uid);
+  if (existing) return existing;
+
+  const candidateInviteIds: string[] = [];
+  if (fbUser.email) {
+    candidateInviteIds.push(`email_${fbUser.email.trim().toLowerCase()}`);
+  }
+  if (fbUser.phoneNumber) {
+    candidateInviteIds.push(`phone_${fbUser.phoneNumber.trim()}`);
+  }
+
+  for (const invId of candidateInviteIds) {
+    try {
+      const invSnap = await getDoc(doc(db, 'userInvites', invId));
+      if (!invSnap.exists()) continue;
+      const inv = { id: invSnap.id, ...(invSnap.data() as Omit<UserInvite, 'id'>) };
+      if (inv.status !== 'pending') continue;
+
+      const now = Date.now();
+      const newUser: AppUser = {
+        uid: fbUser.uid,
+        email: (fbUser.email || inv.email || '').toLowerCase(),
+        fullName: inv.fullName || fbUser.displayName || 'Usuario AsiloCare',
+        phone: fbUser.phoneNumber || inv.phone || '',
+        authProvider: fbUser.phoneNumber ? 'phone' : 'google',
+        claimedInviteId: inv.id,
+        role: inv.role,
+        tenantIds: [inv.tenantId],
+        linkedResidentIds: inv.role === 'family' ? inv.linkedResidentIds || [] : [],
+        jobTitle: inv.jobTitle || '',
+        active: true,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'users', fbUser.uid), newUser);
+      batch.update(doc(db, 'userInvites', inv.id), {
+        status: 'claimed',
+        claimedBy: fbUser.uid,
+      });
+      await batch.commit();
+      return newUser;
+    } catch {
+      // Continuar probando siguiente identificador si aplica
+    }
+  }
+
+  return null;
 }
 
 export async function getTenantsForUser(tenantIds: string[]): Promise<Tenant[]> {
@@ -186,60 +248,68 @@ export function subscribeTenantUsers(tenantId: string, cb: (users: AppUser[]) =>
   });
 }
 
-export async function provisionUserInTenant(params: {
-  email: string;
-  password: string;
-  fullName: string;
+export function subscribeTenantInvites(
+  tenantId: string,
+  cb: (invites: UserInvite[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'userInvites'), where('tenantId', '==', tenantId));
+  return onSnapshot(q, (snap) => {
+    const list = snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<UserInvite, 'id'>) }))
+      .filter((inv) => inv.status === 'pending')
+      .sort((a, b) => b.createdAt - a.createdAt);
+    cb(list);
+  });
+}
+
+export async function createUserInviteInTenant(params: {
+  inviteMethod: 'google' | 'phone';
+  email?: string;
   phone?: string;
+  fullName: string;
   role: UserRole;
   tenantId: string;
+  tenantName: string;
   linkedResidentIds?: string[];
   jobTitle?: string;
-}): Promise<AppUser> {
-  const secondaryName = 'AsiloProvisioningApp';
-  const secondaryApp =
-    getApps().find((a) => a.name === secondaryName) || initializeApp(firebaseConfig, secondaryName);
-  const secondaryAuth = getAuth(secondaryApp);
-  await setPersistence(secondaryAuth, inMemoryPersistence);
-
-  const cred = await createUserWithEmailAndPassword(
-    secondaryAuth,
-    params.email.trim(),
-    params.password
-  );
-  const newUid = cred.user.uid;
-  await firebaseSignOut(secondaryAuth);
-
+  authorUid: string;
+}): Promise<UserInvite> {
   const now = Date.now();
-  const linkedIds = params.role === 'family' ? params.linkedResidentIds || [] : [];
-  const newUser: AppUser = {
-    uid: newUid,
-    email: params.email.trim().toLowerCase(),
-    fullName: params.fullName.trim(),
-    phone: params.phone?.trim() || '',
-    role: params.role,
-    tenantIds: [params.tenantId],
-    linkedResidentIds: linkedIds,
-    jobTitle: params.jobTitle?.trim() || '',
-    active: true,
-    createdAt: now,
-    updatedAt: now,
-  };
+  const cleanEmail = params.email?.trim().toLowerCase() || '';
+  const cleanPhone = params.phone?.trim() || '';
 
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'users', newUid), newUser);
+  const inviteId =
+    params.inviteMethod === 'google' ? `email_${cleanEmail}` : `phone_${cleanPhone}`;
 
-  if (params.role === 'family' && linkedIds.length > 0) {
-    for (const resId of linkedIds) {
-      batch.update(doc(db, 'tenants', params.tenantId, 'residents', resId), {
-        familyUserIds: arrayUnion(newUid),
-        updatedAt: now,
-      });
-    }
+  if (params.inviteMethod === 'google' && !cleanEmail) {
+    throw new Error('Ingresa el correo de la cuenta de Google del usuario.');
+  }
+  if (params.inviteMethod === 'phone' && cleanPhone.length < 10) {
+    throw new Error('Ingresa un número de teléfono móvil válido con lada internacional.');
   }
 
-  await batch.commit();
-  return newUser;
+  const linkedIds = params.role === 'family' ? params.linkedResidentIds || [] : [];
+  const payload: Omit<UserInvite, 'id'> = {
+    tenantId: params.tenantId,
+    tenantName: params.tenantName,
+    inviteMethod: params.inviteMethod,
+    email: cleanEmail,
+    phone: cleanPhone,
+    fullName: params.fullName.trim(),
+    role: params.role,
+    linkedResidentIds: linkedIds,
+    jobTitle: params.jobTitle?.trim() || '',
+    status: 'pending',
+    createdBy: params.authorUid,
+    createdAt: now,
+  };
+
+  await setDoc(doc(db, 'userInvites', inviteId), payload);
+  return { id: inviteId, ...payload };
+}
+
+export async function deleteUserInvite(inviteId: string) {
+  await deleteDoc(doc(db, 'userInvites', inviteId));
 }
 
 export async function updateUserAccess(params: {
@@ -465,13 +535,13 @@ export async function recordVitalSigns(params: {
       author: params.author,
     });
 
-    if (params.notifyFamilyIfAlert && params.resident.familyUserIds?.length > 0) {
+    if (params.notifyFamilyIfAlert) {
       await createNotification({
         tenantId: params.tenantId,
         residentId: params.resident.id,
         residentName: params.resident.fullName,
         targetAudience: 'linked_family',
-        targetUserIds: params.resident.familyUserIds,
+        targetUserIds: params.resident.familyUserIds || [],
         type: 'vitals_alert',
         severity: 'warning',
         title: `Seguimiento clínico de ${params.resident.preferredName || params.resident.fullName}`,
@@ -693,13 +763,13 @@ export async function addDailyNote(params: {
     createdByName: params.author.fullName,
   } satisfies Omit<DailyNote, 'id'>);
 
-  if (params.visibleToFamily && params.resident.familyUserIds?.length > 0) {
+  if (params.visibleToFamily) {
     await createNotification({
       tenantId: params.tenantId,
       residentId: params.resident.id,
       residentName: params.resident.fullName,
       targetAudience: 'linked_family',
-      targetUserIds: params.resident.familyUserIds,
+      targetUserIds: params.resident.familyUserIds || [],
       type: 'daily_note',
       severity: 'info',
       title: `Nueva nota del día · ${params.resident.preferredName || params.resident.fullName}`,
@@ -954,23 +1024,21 @@ export async function createPaymentRecord(params: {
     createdAt: now,
   } satisfies Omit<PaymentRecord, 'id'>);
 
-  if (params.resident.familyUserIds?.length > 0) {
-    await createNotification({
-      tenantId: params.tenantId,
-      residentId: params.resident.id,
-      residentName: params.resident.fullName,
-      targetAudience: 'linked_family',
-      targetUserIds: params.resident.familyUserIds,
-      type: 'billing',
-      severity: params.status === 'overdue' ? 'warning' : 'info',
-      title:
-        params.status === 'paid'
-          ? `Comprobante disponible · ${params.periodLabel}`
-          : `Estado de cuenta · ${params.periodLabel}`,
-      body: `${params.concept} por $${params.amount.toLocaleString('es-MX')} ${params.currency || 'MXN'} (${folio}).`,
-      author: params.author,
-    });
-  }
+  await createNotification({
+    tenantId: params.tenantId,
+    residentId: params.resident.id,
+    residentName: params.resident.fullName,
+    targetAudience: 'linked_family',
+    targetUserIds: params.resident.familyUserIds || [],
+    type: 'billing',
+    severity: params.status === 'overdue' ? 'warning' : 'info',
+    title:
+      params.status === 'paid'
+        ? `Comprobante disponible · ${params.periodLabel}`
+        : `Estado de cuenta · ${params.periodLabel}`,
+    body: `${params.concept} por $${params.amount.toLocaleString('es-MX')} ${params.currency || 'MXN'} (${folio}).`,
+    author: params.author,
+  });
 }
 
 export async function markPaymentAsPaid(
@@ -998,6 +1066,8 @@ export async function deletePaymentRecord(tenantId: string, paymentId: string) {
 export async function bootstrapInitialAdminAndTenant(params: {
   uid: string;
   email: string;
+  userPhone?: string;
+  authProvider?: 'google' | 'phone';
   fullName: string;
   residenceName: string;
   residenceCode: string;
@@ -1031,6 +1101,8 @@ export async function bootstrapInitialAdminAndTenant(params: {
   const user: AppUser = {
     uid: params.uid,
     email: params.email.trim().toLowerCase(),
+    phone: params.userPhone?.trim() || params.phone.trim() || '',
+    authProvider: params.authProvider || (params.userPhone ? 'phone' : 'google'),
     fullName: params.fullName.trim(),
     role: 'admin',
     tenantIds: [tenantId],

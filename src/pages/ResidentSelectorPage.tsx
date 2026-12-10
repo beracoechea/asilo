@@ -35,7 +35,7 @@ export function ResidentSelectorPage() {
           </div>
           <h3 className="text-lg font-bold text-ink">Aún no tienes residentes vinculados</h3>
           <p className="text-sm text-ink-muted mt-2 max-w-md mx-auto leading-relaxed">
-            Por seguridad y privacidad clínica, la dirección de <strong>{activeTenant?.name}</strong> debe vincular a tu familiar con tu cuenta ({profile?.email}).
+            Por seguridad y privacidad clínica, la dirección de <strong>{activeTenant?.name}</strong> debe vincular a tu familiar con tu cuenta ({profile?.email || profile?.phone}).
           </p>
           {activeTenant?.phone && (
             <a

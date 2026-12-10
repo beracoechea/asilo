@@ -44,6 +44,8 @@ export interface AppUser {
   email: string;
   fullName: string;
   phone?: string;
+  authProvider?: 'google' | 'phone';
+  claimedInviteId?: string;
   role: UserRole;
   tenantIds: string[];
   linkedResidentIds: string[];
@@ -51,6 +53,23 @@ export interface AppUser {
   active: boolean;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface UserInvite {
+  id: string;
+  tenantId: string;
+  tenantName: string;
+  inviteMethod: 'google' | 'phone';
+  email?: string;
+  phone?: string;
+  fullName: string;
+  role: UserRole;
+  linkedResidentIds: string[];
+  jobTitle?: string;
+  status: 'pending' | 'claimed';
+  claimedBy?: string;
+  createdBy: string;
+  createdAt: number;
 }
 
 export interface FcmTokenRecord {

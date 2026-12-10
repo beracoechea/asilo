@@ -50,7 +50,12 @@ service cloud.firestore {
         && residentId in userProfile().linkedResidentIds;
     }
 
-    // Permite el alta atómica inicial de una nueva residencia aislada + su primer admin
+    function matchesAuthIdentity(invData) {
+      return (request.auth.token.email != null && invData.email != null && invData.email == request.auth.token.email.lower())
+        || (request.auth.token.phone_number != null && invData.phone != null && invData.phone == request.auth.token.phone_number);
+    }
+
+    // Permite el alta atómica inicial de una nueva residencia aislada + su primer admin (vía Google o Teléfono)
     function isSafeInitialTenantBootstrap(uid) {
       let tids = request.resource.data.tenantIds;
       return isSignedIn()
@@ -63,6 +68,63 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/tenants/$(tids[0])).data.ownerUid == request.auth.uid;
     }
 
+    // Permite que un usuario autenticado con Google o Teléfono reclame una invitación previa creada por Admin
+    function isValidInviteClaim(uid) {
+      let invId = request.resource.data.claimedInviteId;
+      let invPath = /databases/$(database)/documents/userInvites/$(invId);
+      let inv = get(invPath).data;
+      return isSignedIn()
+        && request.auth.uid == uid
+        && !exists(userDocPath())
+        && invId is string
+        && exists(invPath)
+        && inv.status == 'pending'
+        && matchesAuthIdentity(inv)
+        && request.resource.data.role == inv.role
+        && request.resource.data.tenantIds == [inv.tenantId]
+        && request.resource.data.linkedResidentIds == inv.linkedResidentIds;
+    }
+
+    // =========================================================
+    // Invitaciones por Correo de Google o Teléfono Móvil (SMS)
+    // =========================================================
+    match /userInvites/{inviteId} {
+      // Permite consultar si existe invitación propia (incluso cuando aún no existe doc) o lectura por Admin de la sede
+      allow get: if isSignedIn() && (
+        resource == null ||
+        (hasUserProfile() && isAdmin() && resource.data.tenantId in userProfile().tenantIds) ||
+        matchesAuthIdentity(resource.data)
+      );
+
+      allow list: if hasUserProfile()
+        && isAdmin()
+        && resource.data.tenantId in userProfile().tenantIds;
+
+      allow create: if hasUserProfile()
+        && isAdmin()
+        && request.resource.data.tenantId in userProfile().tenantIds
+        && request.resource.data.status == 'pending';
+
+      allow update: if (
+        hasUserProfile()
+        && isAdmin()
+        && resource.data.tenantId in userProfile().tenantIds
+        && request.resource.data.tenantId in userProfile().tenantIds
+      ) || (
+        isSignedIn()
+        && resource.data.status == 'pending'
+        && matchesAuthIdentity(resource.data)
+        && request.resource.data.status == 'claimed'
+        && request.resource.data.claimedBy == request.auth.uid
+        && request.resource.data.tenantId == resource.data.tenantId
+        && request.resource.data.role == resource.data.role
+      );
+
+      allow delete: if hasUserProfile()
+        && isAdmin()
+        && resource.data.tenantId in userProfile().tenantIds;
+    }
+
     // =========================================================
     // Colección global de usuarios y tokens FCM privados
     // =========================================================
@@ -72,19 +134,29 @@ service cloud.firestore {
         (hasUserProfile() && isAdmin() && resource.data.tenantIds.hasAny(userProfile().tenantIds))
       );
 
-      // Creación: primer admin creando una nueva sede aislada, o un admin existente para su sede
-      allow create: if isSafeInitialTenantBootstrap(uid) || (
+      // Creación: primer admin creando una nueva sede, usuario reclamando invitación de Google/SMS, o admin existente
+      allow create: if isSafeInitialTenantBootstrap(uid)
+        || isValidInviteClaim(uid)
+        || (
+          hasUserProfile()
+          && isAdmin()
+          && request.resource.data.tenantIds is list
+          && request.resource.data.tenantIds.size() > 0
+          && userProfile().tenantIds.hasAll(request.resource.data.tenantIds)
+        );
+
+      // Actualización: admin que comparta sede o propio usuario reclamando acceso a una segunda sede invitada
+      allow update: if (
         hasUserProfile()
         && isAdmin()
-        && request.resource.data.tenantIds is list
-        && request.resource.data.tenantIds.size() > 0
-        && userProfile().tenantIds.hasAll(request.resource.data.tenantIds)
-      );
-
-      // Actualización: solo admin que comparta sede (y no pueda inyectar tenantIds ajenos)
-      allow update: if hasUserProfile() && isAdmin()
         && resource.data.tenantIds.hasAny(userProfile().tenantIds)
-        && userProfile().tenantIds.hasAll(request.resource.data.tenantIds);
+        && userProfile().tenantIds.hasAll(request.resource.data.tenantIds)
+      ) || (
+        isSignedIn()
+        && request.auth.uid == uid
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fullName', 'phone', 'email', 'updatedAt'])
+      );
 
       allow delete: if false;
 

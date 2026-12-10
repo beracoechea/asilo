@@ -1,14 +1,17 @@
 import React, { createContext, useContext, useEffect, useMemo, useState, useCallback } from 'react';
 import {
   onAuthStateChanged,
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signInWithPhoneNumber,
   signOut as firebaseSignOut,
+  type ApplicationVerifier,
+  type ConfirmationResult,
   type User as FirebaseUser,
 } from 'firebase/auth';
 import { auth, initOptionalAnalytics } from '../lib/firebase';
 import {
-  getUserProfile,
+  resolveOrClaimUserProfile,
   getTenantsForUser,
   subscribeTenant,
   subscribeResidents,
@@ -26,6 +29,12 @@ interface ForegroundPushBanner {
   id: string;
   title: string;
   body: string;
+}
+
+export interface SessionHydrationResult {
+  profile: AppUser | null;
+  tenants: Tenant[];
+  needsBootstrap: boolean;
 }
 
 interface AppContextValue {
@@ -46,14 +55,17 @@ interface AppContextValue {
   needsBootstrap: boolean;
   selectTenant: (tenantId: string) => void;
   selectResident: (residentId: string) => void;
-  signIn: (email: string, password: string, preferredTenantId?: string) => Promise<{
-    profile: AppUser | null;
-    tenants: Tenant[];
-    needsBootstrap: boolean;
-  }>;
+  signInWithGoogle: (preferredTenantId?: string) => Promise<SessionHydrationResult>;
+  sendPhoneOtp: (
+    phoneNumberE164: string,
+    appVerifier: ApplicationVerifier
+  ) => Promise<ConfirmationResult>;
+  verifyPhoneOtp: (
+    confirmationResult: ConfirmationResult,
+    otpCode: string,
+    preferredTenantId?: string
+  ) => Promise<SessionHydrationResult>;
   registerAndBootstrapFirstSede: (params: {
-    email: string;
-    password?: string;
     fullName: string;
     residenceName: string;
     residenceCode: string;
@@ -92,6 +104,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [needsBootstrap, setNeedsBootstrap] = useState<boolean>(false);
 
   useEffect(() => {
+    auth.useDeviceLanguage();
     initOptionalAnalytics();
     const handleOnline = () => setIsOnline(true);
     const handleOffline = () => setIsOnline(false);
@@ -104,8 +117,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const hydrateUserSession = useCallback(
-    async (fbUser: FirebaseUser, preferredTenantId?: string) => {
-      const userDoc = await getUserProfile(fbUser.uid);
+    async (fbUser: FirebaseUser, preferredTenantId?: string): Promise<SessionHydrationResult> => {
+      const userDoc = await resolveOrClaimUserProfile(fbUser);
       if (!userDoc) {
         setProfile(null);
         setTenants([]);
@@ -248,9 +261,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem(ACTIVE_RESIDENT_STORAGE_KEY, residentId);
   }, []);
 
-  const signIn = useCallback(
-    async (email: string, password: string, preferredTenantId?: string) => {
-      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+  const signInWithGoogle = useCallback(
+    async (preferredTenantId?: string) => {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      const cred = await signInWithPopup(auth, provider);
+      return hydrateUserSession(cred.user, preferredTenantId);
+    },
+    [hydrateUserSession]
+  );
+
+  const sendPhoneOtp = useCallback(
+    async (phoneNumberE164: string, appVerifier: ApplicationVerifier) => {
+      return signInWithPhoneNumber(auth, phoneNumberE164, appVerifier);
+    },
+    []
+  );
+
+  const verifyPhoneOtp = useCallback(
+    async (
+      confirmationResult: ConfirmationResult,
+      otpCode: string,
+      preferredTenantId?: string
+    ) => {
+      const cred = await confirmationResult.confirm(otpCode.trim());
       return hydrateUserSession(cred.user, preferredTenantId);
     },
     [hydrateUserSession]
@@ -258,8 +292,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const registerAndBootstrapFirstSede = useCallback(
     async (params: {
-      email: string;
-      password?: string;
       fullName: string;
       residenceName: string;
       residenceCode: string;
@@ -267,22 +299,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       phone: string;
       seedSampleData: boolean;
     }) => {
-      let currentFbUser = auth.currentUser;
+      const currentFbUser = auth.currentUser;
       if (!currentFbUser) {
-        if (!params.password) {
-          throw new Error('Ingresa una contraseña de al menos 6 caracteres.');
-        }
-        const cred = await createUserWithEmailAndPassword(
-          auth,
-          params.email.trim(),
-          params.password
-        );
-        currentFbUser = cred.user;
+        throw new Error('Primero autentícate con tu cuenta de Google o Teléfono Móvil.');
       }
 
       const result = await bootstrapInitialAdminAndTenant({
         uid: currentFbUser.uid,
-        email: currentFbUser.email || params.email,
+        email: currentFbUser.email || '',
+        userPhone: currentFbUser.phoneNumber || '',
+        authProvider: currentFbUser.phoneNumber ? 'phone' : 'google',
         fullName: params.fullName,
         residenceName: params.residenceName,
         residenceCode: params.residenceCode,
@@ -362,7 +388,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       needsBootstrap,
       selectTenant,
       selectResident,
-      signIn,
+      signInWithGoogle,
+      sendPhoneOtp,
+      verifyPhoneOtp,
       registerAndBootstrapFirstSede,
       enablePushNotifications,
       signOut,
@@ -385,7 +413,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       needsBootstrap,
       selectTenant,
       selectResident,
-      signIn,
+      signInWithGoogle,
+      sendPhoneOtp,
+      verifyPhoneOtp,
       registerAndBootstrapFirstSede,
       enablePushNotifications,
       signOut,

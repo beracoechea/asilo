@@ -2,40 +2,48 @@ import React, { useEffect, useState } from 'react';
 import {
   Building2,
   Check,
+  Mail,
   Plus,
   Settings,
   ShieldCheck,
+  Smartphone,
   Sparkles,
+  Trash2,
   UserPlus,
   Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   createAdditionalTenantForAdmin,
-  provisionUserInTenant,
+  createUserInviteInTenant,
+  deleteUserInvite,
+  normalizePhoneE164,
   seedSampleClinicalData,
   subscribeMedications,
   subscribePayments,
+  subscribeTenantInvites,
   subscribeTenantUsers,
   updateTenantSettings,
   updateUserAccess,
 } from '../services/firestore';
-import type { AppUser, Medication, PaymentRecord, UserRole } from '../types';
+import type { AppUser, Medication, PaymentRecord, UserInvite, UserRole } from '../types';
 import { ROLE_LABELS, formatCurrency } from '../utils/format';
 
 export function AdminDashboardPage() {
   const { activeTenant, activeTenantId, profile, residents, selectTenant } = useApp();
 
   const [tenantUsers, setTenantUsers] = useState<AppUser[]>([]);
+  const [pendingInvites, setPendingInvites] = useState<UserInvite[]>([]);
   const [medications, setMedications] = useState<Medication[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [tab, setTab] = useState<'users' | 'sede' | 'multisite'>('users');
 
-  // Provision new user state
+  // Autorización de nuevo usuario por Google o Teléfono Móvil
   const [showUserForm, setShowUserForm] = useState(false);
+  const [inviteMethod, setInviteMethod] = useState<'google' | 'phone'>('google');
   const [uName, setUName] = useState('');
   const [uEmail, setUEmail] = useState('');
-  const [uPassword, setUPassword] = useState('');
+  const [uCountryCode, setUCountryCode] = useState('+52');
   const [uPhone, setUPhone] = useState('');
   const [uRole, setURole] = useState<UserRole>('family');
   const [uJobTitle, setUJobTitle] = useState('');
@@ -43,7 +51,7 @@ export function AdminDashboardPage() {
   const [uFeedback, setUFeedback] = useState<string | null>(null);
   const [creatingUser, setCreatingUser] = useState(false);
 
-  // Sede config state
+  // Configuración de Sede
   const [sedeName, setSedeName] = useState(activeTenant?.name || '');
   const [sedeAddress, setSedeAddress] = useState(activeTenant?.address || '');
   const [sedePhone, setSedePhone] = useState(activeTenant?.phone || '');
@@ -54,7 +62,7 @@ export function AdminDashboardPage() {
   const [savingSede, setSavingSede] = useState(false);
   const [seedingDemo, setSeedingDemo] = useState(false);
 
-  // Multi-sede creation state
+  // Creación Multi-sede
   const [newSiteName, setNewSiteName] = useState('');
   const [newSiteCode, setNewSiteCode] = useState('');
   const [newSiteAddress, setNewSiteAddress] = useState('');
@@ -74,12 +82,14 @@ export function AdminDashboardPage() {
   useEffect(() => {
     if (!activeTenantId || profile?.role !== 'admin') return;
     const u1 = subscribeTenantUsers(activeTenantId, setTenantUsers);
-    const u2 = subscribeMedications(activeTenantId, null, setMedications);
-    const u3 = subscribePayments(activeTenantId, null, setPayments);
+    const u2 = subscribeTenantInvites(activeTenantId, setPendingInvites);
+    const u3 = subscribeMedications(activeTenantId, null, setMedications);
+    const u4 = subscribePayments(activeTenantId, null, setPayments);
     return () => {
       u1();
       u2();
       u3();
+      u4();
     };
   }, [activeTenantId, profile]);
 
@@ -89,31 +99,41 @@ export function AdminDashboardPage() {
     );
   };
 
-  const handleProvisionUser = async (e: React.FormEvent) => {
+  const handleAuthorizeUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeTenantId) return;
+    if (!activeTenantId || !activeTenant || !profile) return;
     setCreatingUser(true);
     setUFeedback(null);
     try {
-      await provisionUserInTenant({
-        email: uEmail,
-        password: uPassword,
+      const normalizedPhone =
+        inviteMethod === 'phone' ? normalizePhoneE164(uCountryCode, uPhone) : uPhone.trim();
+
+      await createUserInviteInTenant({
+        inviteMethod,
+        email: inviteMethod === 'google' ? uEmail : '',
+        phone: normalizedPhone,
         fullName: uName,
-        phone: uPhone,
         role: uRole,
         tenantId: activeTenantId,
+        tenantName: activeTenant.name,
         linkedResidentIds: uRole === 'family' ? uLinkedResidents : [],
         jobTitle: uJobTitle,
+        authorUid: profile.uid,
       });
-      setUFeedback(`Cuenta creada correctamente para ${uName} (${ROLE_LABELS[uRole]}).`);
+
+      const targetLabel = inviteMethod === 'google' ? uEmail.trim() : normalizedPhone;
+      setUFeedback(
+        `Acceso autorizado para ${uName} (${targetLabel}). Al iniciar sesión con ${
+          inviteMethod === 'google' ? 'Google' : 'su celular vía SMS'
+        } entrará directo como ${ROLE_LABELS[uRole]}.`
+      );
       setUName('');
       setUEmail('');
-      setUPassword('');
       setUPhone('');
       setULinkedResidents([]);
       setShowUserForm(false);
     } catch (err) {
-      setUFeedback(err instanceof Error ? err.message : 'Error al crear usuario.');
+      setUFeedback(err instanceof Error ? err.message : 'Error al autorizar el acceso.');
     } finally {
       setCreatingUser(false);
     }
@@ -150,7 +170,7 @@ export function AdminDashboardPage() {
         code: newSiteCode,
         address: newSiteAddress,
         phone: newSitePhone,
-        email: profile.email,
+        email: profile.email || '',
         capacity: 30,
       });
       selectTenant(created.id);
@@ -233,9 +253,12 @@ export function AdminDashboardPage() {
         </div>
 
         <div className="card-warm p-5">
-          <p className="text-xs font-semibold text-ink-muted">Usuarios de la Sede</p>
-          <p className="text-2xl font-extrabold text-ink mt-1">{tenantUsers.length}</p>
-          <p className="text-xs text-ink-muted mt-1">Personal y familiares</p>
+          <p className="text-xs font-semibold text-ink-muted">Usuarios y Accesos</p>
+          <p className="text-2xl font-extrabold text-ink mt-1">
+            {tenantUsers.length}
+            {pendingInvites.length > 0 ? ` (+${pendingInvites.length})` : ''}
+          </p>
+          <p className="text-xs text-ink-muted mt-1">Activos e invitados</p>
         </div>
 
         <div className="card-warm p-5">
@@ -289,38 +312,64 @@ export function AdminDashboardPage() {
         </button>
       </div>
 
-      {/* TAB: GESTIÓN DE USUARIOS Y VÍNCULO ESTRICTO DE FAMILIARES */}
+      {/* TAB: GESTIÓN DE USUARIOS POR GOOGLE O TELÉFONO MÓVIL */}
       {tab === 'users' && (
         <section className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-3">
             <div>
               <h3 className="text-base font-extrabold text-ink">
-                Cuentas con Acceso a esta Residencia
+                Personal y Familiares de esta Residencia
               </h3>
               <p className="text-xs text-ink-muted">
-                Asigna enfermeras (`staff`) o vincula familiares (`family`) únicamente a sus adultos mayores.
+                Autoriza accesos mediante <strong>Cuenta de Google</strong> o{' '}
+                <strong>Teléfono Móvil (SMS)</strong>.
               </p>
             </div>
             <button
               type="button"
               onClick={() => setShowUserForm(!showUserForm)}
-              className="btn-primary !min-h-[42px] !py-2 !px-4 text-xs"
+              className="btn-primary !min-h-[42px] !py-2 !px-4 text-xs shrink-0"
             >
               <UserPlus className="w-4 h-4" />
-              Dar de Alta Usuario
+              Autorizar Usuario
             </button>
           </div>
 
           {showUserForm && (
             <form
-              onSubmit={handleProvisionUser}
+              onSubmit={handleAuthorizeUser}
               className="card-warm p-6 space-y-4 border-2 border-sage-200"
             >
-              <h4 className="text-sm font-extrabold text-ink">
-                Crear Cuenta en Firebase Auth y Vincular a {activeTenant?.name}
-              </h4>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <h4 className="text-sm font-extrabold text-ink">
+                  Vincular Nuevo Usuario a {activeTenant?.name}
+                </h4>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="bg-cream-100 p-1 rounded-xl inline-grid grid-cols-2 gap-1 border border-cream-200">
+                  <button
+                    type="button"
+                    onClick={() => setInviteMethod('google')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition ${
+                      inviteMethod === 'google' ? 'bg-white text-ink shadow-xs' : 'text-ink-muted'
+                    }`}
+                  >
+                    <Mail className="w-3.5 h-3.5 text-sage-700" />
+                    Por Google
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInviteMethod('phone')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition ${
+                      inviteMethod === 'phone' ? 'bg-white text-ink shadow-xs' : 'text-ink-muted'
+                    }`}
+                  >
+                    <Smartphone className="w-3.5 h-3.5 text-sage-700" />
+                    Por Celular SMS
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="label-warm">Nombre completo</label>
                   <input
@@ -332,32 +381,49 @@ export function AdminDashboardPage() {
                     className="input-warm"
                   />
                 </div>
-                <div>
-                  <label className="label-warm">Correo electrónico</label>
-                  <input
-                    type="email"
-                    required
-                    value={uEmail}
-                    onChange={(e) => setUEmail(e.target.value)}
-                    placeholder="familiar@correo.com"
-                    className="input-warm"
-                  />
-                </div>
-                <div>
-                  <label className="label-warm">Contraseña inicial</label>
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={uPassword}
-                    onChange={(e) => setUPassword(e.target.value)}
-                    placeholder="Mín. 6 caracteres"
-                    className="input-warm"
-                  />
-                </div>
+
+                {inviteMethod === 'google' ? (
+                  <div>
+                    <label className="label-warm">Correo de su cuenta de Google</label>
+                    <input
+                      type="email"
+                      required
+                      value={uEmail}
+                      onChange={(e) => setUEmail(e.target.value)}
+                      placeholder="ejemplo@gmail.com"
+                      className="input-warm"
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="label-warm">Número de teléfono móvil (para SMS)</label>
+                    <div className="flex gap-2">
+                      <select
+                        value={uCountryCode}
+                        onChange={(e) => setUCountryCode(e.target.value)}
+                        className="input-warm !w-28 px-3 font-bold shrink-0"
+                      >
+                        <option value="+52">🇲🇽 +52</option>
+                        <option value="+1">🇺🇸 +1</option>
+                        <option value="+34">🇪🇸 +34</option>
+                        <option value="+57">🇨🇴 +57</option>
+                        <option value="+54">🇦🇷 +54</option>
+                        <option value="+56">🇨🇱 +56</option>
+                      </select>
+                      <input
+                        type="tel"
+                        required
+                        value={uPhone}
+                        onChange={(e) => setUPhone(e.target.value)}
+                        placeholder="55 1234 5678"
+                        className="input-warm flex-1"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="label-warm">Rol en la residencia</label>
                   <select
@@ -371,21 +437,14 @@ export function AdminDashboardPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="label-warm">Teléfono</label>
-                  <input
-                    type="tel"
-                    value={uPhone}
-                    onChange={(e) => setUPhone(e.target.value)}
-                    className="input-warm"
-                  />
-                </div>
-                <div>
-                  <label className="label-warm">Cargo / Parentesco</label>
+                  <label className="label-warm">Cargo o Parentesco</label>
                   <input
                     type="text"
                     value={uJobTitle}
                     onChange={(e) => setUJobTitle(e.target.value)}
-                    placeholder={uRole === 'family' ? 'Hija / Responsable' : 'Enfermera Turno Matutino'}
+                    placeholder={
+                      uRole === 'family' ? 'Hija / Responsable familiar' : 'Enfermera Turno Matutino'
+                    }
                     className="input-warm"
                   />
                 </div>
@@ -434,12 +493,53 @@ export function AdminDashboardPage() {
                 </button>
                 <button type="submit" disabled={creatingUser} className="btn-primary">
                   <Check className="w-4 h-4" />
-                  {creatingUser ? 'Aprovisionando...' : 'Crear Cuenta y Permisos'}
+                  {creatingUser ? 'Guardando autorización...' : 'Autorizar Acceso'}
                 </button>
               </div>
             </form>
           )}
 
+          {/* Invitaciones pendientes de primer ingreso */}
+          {pendingInvites.length > 0 && (
+            <div className="card-warm p-5 space-y-3 border-amber-200 bg-amber-50/30">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-amber-900">
+                Accesos Pre-autorizados (Pendientes de primer login · {pendingInvites.length})
+              </p>
+              <div className="divide-y divide-cream-200">
+                {pendingInvites.map((inv) => (
+                  <div
+                    key={inv.id}
+                    className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <p className="text-sm font-extrabold text-ink">{inv.fullName}</p>
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-sage-100 text-sage-800">
+                          {ROLE_LABELS[inv.role]}
+                        </span>
+                      </div>
+                      <p className="text-xs text-ink-muted mt-0.5">
+                        {inv.inviteMethod === 'google'
+                          ? `Google: ${inv.email}`
+                          : `Celular SMS: ${inv.phone}`}
+                        {inv.jobTitle ? ` · ${inv.jobTitle}` : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => deleteUserInvite(inv.id)}
+                      className="inline-flex items-center gap-1 text-xs font-bold text-terracotta-600 hover:text-terracotta-700 self-start sm:self-center"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      Revocar invitación
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Usuarios Activos */}
           <div className="card-warm divide-y divide-cream-100">
             {tenantUsers.map((u) => (
               <div
@@ -459,7 +559,9 @@ export function AdminDashboardPage() {
                     )}
                   </div>
                   <p className="text-xs text-ink-muted mt-0.5">
-                    {u.email} {u.jobTitle ? `· ${u.jobTitle}` : ''}
+                    {u.email || u.phone || 'Cuenta autenticada'}
+                    {u.email && u.phone ? ` · ${u.phone}` : ''}
+                    {u.jobTitle ? ` · ${u.jobTitle}` : ''}
                   </p>
                   {u.role === 'family' && (
                     <p className="text-xs text-sage-700 font-semibold mt-1">
