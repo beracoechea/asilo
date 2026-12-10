@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { ResidenceSwitcher } from './ResidenceSwitcher';
 import type { AppModuleKey } from '../types';
 import { ROLE_LABELS, getInitials } from '../utils/format';
 
@@ -166,25 +167,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
           </div>
 
-          {profile.role !== 'family' && tenants.length > 1 && (
-            <div className="mt-4">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-ink-soft block mb-1">
-                Residencia Seleccionada
-              </label>
-              <select
-                value={activeTenantId || ''}
-                onChange={(e) => selectTenant(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-cream-50 border border-cream-200 text-sm font-semibold text-ink focus:outline-none focus:border-sage-600"
-              >
-                {tenants.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name} ({t.code})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
           {profile.role === 'family' && residents.length > 1 && selectedResident && (
             <button
               type="button"
@@ -228,7 +210,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           })}
         </nav>
 
-        <div className="p-4 border-t border-cream-100">
+        <div className="p-4 border-t border-cream-100 space-y-2.5">
+          {/* Switcher de residencias estilo Odoo (junto al perfil) */}
+          {profile.role !== 'family' && (
+            <ResidenceSwitcher
+              tenants={tenants}
+              activeTenantId={activeTenantId}
+              onSelect={selectTenant}
+              variant="sidebar"
+            />
+          )}
           <div className="flex items-center gap-3 px-2 py-2">
             <div className="w-10 h-10 rounded-2xl bg-sage-100 text-sage-800 font-bold flex items-center justify-center text-sm shrink-0">
               {getInitials(profile.fullName)}
@@ -267,30 +258,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <Building2 className="w-5 h-5" />
               </div>
               <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  {profile.role !== 'family' && tenants.length > 1 ? (
-                    <select
-                      value={activeTenantId || ''}
-                      onChange={(e) => selectTenant(e.target.value)}
-                      aria-label="Cambiar de residencia"
-                      className="bg-transparent font-bold text-ink text-sm sm:text-base focus:outline-none truncate max-w-[210px] sm:max-w-xs"
-                    >
-                      {tenants.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name}
-                        </option>
-                      ))}
-                    </select>
+                <div className="flex items-center gap-2 min-w-0">
+                  {profile.role !== 'family' ? (
+                    <ResidenceSwitcher
+                      tenants={tenants}
+                      activeTenantId={activeTenantId}
+                      onSelect={selectTenant}
+                      variant="header"
+                    />
                   ) : (
                     <h1 className="font-bold text-ink text-sm sm:text-base truncate">
                       {activeTenant?.name || 'AsiloCare'}
                     </h1>
                   )}
-                  <span className="hidden sm:inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-sage-100 text-sage-800">
+                  <span className="hidden sm:inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-sage-100 text-sage-800 shrink-0">
                     {ROLE_LABELS[profile.role]}
                   </span>
                 </div>
-                <p className="text-xs text-ink-muted truncate">
+                <p className="text-xs text-ink-muted truncate pl-0.5">
                   {profile.role === 'family' && selectedResident
                     ? `Paciente: ${selectedResident.fullName} · Hab. ${selectedResident.roomNumber}`
                     : activeTenant?.address || profile.email || profile.phone}

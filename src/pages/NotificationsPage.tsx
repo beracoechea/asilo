@@ -23,6 +23,7 @@ import {
   type FindingInsight,
   type TimePointSeries,
 } from '../components/DataViewPrimitives';
+import { SearchableResidentPicker } from '../components/FormPickers';
 import { createNotification, markNotificationAsRead } from '../services/firestore';
 import { getNotificationPermissionState } from '../services/notifications';
 import type {
@@ -54,7 +55,7 @@ export function NotificationsPage() {
   } = useApp();
 
   const canSend = profile?.role !== 'family' && canEdit('notifications');
-  const [displayMode, setDisplayMode] = useViewDisplayMode('notifications_feed', 'cards');
+  const [displayMode, setDisplayMode] = useViewDisplayMode('notifications_feed', 'table');
   const [filter, setFilter] = useState<'all' | 'unread' | NotificationType>('all');
   const [showCompose, setShowCompose] = useState(false);
 
@@ -339,20 +340,12 @@ export function NotificationsPage() {
             </div>
 
             {audience === 'linked_family' && (
-              <div>
-                <label className="label-warm">Adulto Mayor</label>
-                <select
-                  value={residentId || residents[0]?.id || ''}
-                  onChange={(e) => setResidentId(e.target.value)}
-                  className="input-warm"
-                >
-                  {residents.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      Hab. {r.roomNumber} · {r.fullName}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <SearchableResidentPicker
+                residents={residents}
+                value={residentId || residents[0]?.id || ''}
+                onChange={setResidentId}
+                required
+              />
             )}
 
             <div>

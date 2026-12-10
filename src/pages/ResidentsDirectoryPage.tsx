@@ -51,7 +51,7 @@ export function ResidentsDirectoryPage() {
   const navigate = useNavigate();
 
   const canCreateResident = canEdit('residents');
-  const [displayMode, setDisplayMode] = useViewDisplayMode('residents_directory', 'cards');
+  const [displayMode, setDisplayMode] = useViewDisplayMode('residents_directory', 'table');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ResidentStatus>('all');
   const [showCreateModal, setShowCreateModal] = useState(false);

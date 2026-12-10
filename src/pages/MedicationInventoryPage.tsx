@@ -31,6 +31,7 @@ import {
   type FindingInsight,
   type TimePointSeries,
 } from '../components/DataViewPrimitives';
+import { ScheduleTimesEditor, SearchableResidentPicker } from '../components/FormPickers';
 import {
   calculateMedicationForecast,
   getInventoryCategory,
@@ -254,7 +255,7 @@ export function MedicationInventoryPage() {
   const { activeTenant, activeTenantId, profile, residents, canEdit } = useApp();
   const canEditMeds = canEdit('medications');
 
-  const [displayMode, setDisplayMode] = useViewDisplayMode('meds_logistics', 'cards');
+  const [displayMode, setDisplayMode] = useViewDisplayMode('meds_logistics', 'table');
   const [medications, setMedications] = useState<Medication[]>([]);
   const [logs, setLogs] = useState<MedicationLog[]>([]);
 
@@ -297,7 +298,7 @@ export function MedicationInventoryPage() {
   const [formRoute, setFormRoute] = useState<MedicationRoute>('oral');
   const [formUnit, setFormUnit] = useState('tabletas');
   const [formFrequency, setFormFrequency] = useState('Cada 12 horas');
-  const [formScheduleTimes, setFormScheduleTimes] = useState('08:00, 20:00');
+  const [formScheduleTimes, setFormScheduleTimes] = useState<string[]>(['08:00', '20:00']);
   const [formUnitsPerDose, setFormUnitsPerDose] = useState('1');
   const [formEstimatedDaily, setFormEstimatedDaily] = useState('0.5');
   const [formUnitsPerBox, setFormUnitsPerBox] = useState('30');
@@ -721,7 +722,7 @@ export function MedicationInventoryPage() {
     setFormDosage('—');
     setFormUnit(preset.unit);
     setFormFrequency(preset.frequency);
-    setFormScheduleTimes('');
+    setFormScheduleTimes([]);
     setFormUnitsPerDose('1');
     setFormEstimatedDaily(String(preset.estimatedDailyUnits));
     setFormUnitsPerBox(String(preset.unitsPerBox));
@@ -745,7 +746,7 @@ export function MedicationInventoryPage() {
       setFormRoute('oral');
       setFormUnit('tabletas');
       setFormFrequency('Cada 12 horas');
-      setFormScheduleTimes('08:00, 20:00');
+      setFormScheduleTimes(['08:00', '20:00']);
       setFormUnitsPerDose('1');
       setFormEstimatedDaily('0');
       setFormUnitsPerBox('30');
@@ -768,7 +769,9 @@ export function MedicationInventoryPage() {
     setFormRoute(med.route || 'oral');
     setFormUnit(med.unit);
     setFormFrequency(med.frequency);
-    setFormScheduleTimes((med.scheduleTimes || []).join(', '));
+    setFormScheduleTimes(
+      med.scheduleTimes && med.scheduleTimes.length > 0 ? [...med.scheduleTimes] : ['08:00']
+    );
     setFormUnitsPerDose(String(med.unitsPerDose || 1));
     setFormEstimatedDaily(String(med.estimatedDailyUnits ?? 0));
     setFormUnitsPerBox(String(med.unitsPerBox || 30));
@@ -791,10 +794,7 @@ export function MedicationInventoryPage() {
       const isHygiene = formCategory === 'hygiene';
       const times = isHygiene
         ? []
-        : formScheduleTimes
-            .split(',')
-            .map((t) => t.trim())
-            .filter(Boolean);
+        : formScheduleTimes.map((t) => t.trim()).filter(Boolean);
       const upd = Math.max(0.25, Number(formUnitsPerDose) || 1);
       const estimatedDaily = Math.max(0, Number(formEstimatedDaily) || 0);
       const lead = Math.max(1, Number(formLeadTimeDays) || 5);
@@ -1876,21 +1876,13 @@ export function MedicationInventoryPage() {
 
             <form onSubmit={handleSaveConfig} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="label-warm">Adulto Mayor</label>
-                  <select
-                    value={formResidentId}
-                    onChange={(e) => setFormResidentId(e.target.value)}
-                    disabled={Boolean(editingMed)}
-                    className="input-warm font-bold"
-                  >
-                    {residents.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        Hab. {r.roomNumber} · {r.fullName}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <SearchableResidentPicker
+                  residents={residents}
+                  value={formResidentId}
+                  onChange={setFormResidentId}
+                  disabled={Boolean(editingMed)}
+                  required
+                />
                 <div>
                   <label className="label-warm">Categoría</label>
                   <div className="grid grid-cols-2 gap-1.5 bg-cream-100 p-1 rounded-xl border border-cream-200">
@@ -1901,7 +1893,7 @@ export function MedicationInventoryPage() {
                         setFormCategory('medication');
                         setFormUnit('tabletas');
                         setFormFrequency('Cada 12 horas');
-                        setFormScheduleTimes('08:00, 20:00');
+                        setFormScheduleTimes(['08:00', '20:00']);
                         setFormDosage('');
                         setFormEstimatedDaily('0');
                       }}
@@ -1996,18 +1988,7 @@ export function MedicationInventoryPage() {
                     className="input-warm"
                   />
                 </div>
-                {formCategory === 'medication' ? (
-                  <div>
-                    <label className="label-warm">Horarios diarios (coma)</label>
-                    <input
-                      type="text"
-                      value={formScheduleTimes}
-                      onChange={(e) => setFormScheduleTimes(e.target.value)}
-                      placeholder="08:00, 20:00"
-                      className="input-warm"
-                    />
-                  </div>
-                ) : (
+                {formCategory === 'hygiene' ? (
                   <div>
                     <label className="label-warm">Consumo estimado / día</label>
                     <input
@@ -2019,8 +2000,8 @@ export function MedicationInventoryPage() {
                       className="input-warm"
                     />
                   </div>
-                )}
-                <div className="col-span-2 sm:col-span-1">
+                ) : null}
+                <div className={formCategory === 'hygiene' ? 'col-span-2 sm:col-span-1' : 'col-span-2 sm:col-span-1'}>
                   <label className="label-warm">Unidad de control</label>
                   <input
                     type="text"
@@ -2035,6 +2016,15 @@ export function MedicationInventoryPage() {
                   />
                 </div>
               </div>
+
+              {formCategory === 'medication' && (
+                <ScheduleTimesEditor
+                  value={formScheduleTimes}
+                  onChange={setFormScheduleTimes}
+                  label="Horarios de administración"
+                  hint="Un horario por casilla. Así se proyecta con claridad cuándo se dará cada dosis."
+                />
+              )}
 
               <div className="p-4 rounded-2xl bg-sage-50/70 border border-sage-200 space-y-3">
                 <p className="text-xs font-extrabold uppercase tracking-wider text-sage-900">

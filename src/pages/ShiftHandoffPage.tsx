@@ -27,7 +27,7 @@ export function ShiftHandoffPage() {
   const { activeTenant, activeTenantId, profile, residents, canEdit } = useApp();
   const canEditHandoff = canEdit('handoff');
 
-  const [displayMode, setDisplayMode] = useViewDisplayMode('shift_handoffs', 'cards');
+  const [displayMode, setDisplayMode] = useViewDisplayMode('shift_handoffs', 'table');
   const [handoffs, setHandoffs] = useState<ShiftHandoff[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [shiftOutgoing, setShiftOutgoing] = useState<ShiftType>('morning');

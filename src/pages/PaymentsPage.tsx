@@ -13,6 +13,7 @@ import {
   type FindingInsight,
   type TimePointSeries,
 } from '../components/DataViewPrimitives';
+import { SearchableResidentPicker } from '../components/FormPickers';
 import {
   createPaymentRecord,
   markPaymentAsPaid,
@@ -57,7 +58,7 @@ export function PaymentsPage() {
     ? selectedResident?.id || residents[0]?.id || null
     : null;
 
-  const [displayMode, setDisplayMode] = useViewDisplayMode('payments_ledger', 'cards');
+  const [displayMode, setDisplayMode] = useViewDisplayMode('payments_ledger', 'table');
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [showCreate, setShowCreate] = useState(false);
   const [receiptModal, setReceiptModal] = useState<PaymentRecord | null>(null);
@@ -338,24 +339,16 @@ export function PaymentsPage() {
           </h3>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="label-warm">Residente</label>
-              <select
-                value={residentId || residents[0]?.id || ''}
-                onChange={(e) => {
-                  setResidentId(e.target.value);
-                  const found = residents.find((r) => r.id === e.target.value);
-                  if (found) setAmount(String(found.monthlyFee));
-                }}
-                className="input-warm"
-              >
-                {residents.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    Hab. {r.roomNumber} · {r.fullName}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <SearchableResidentPicker
+              residents={residents}
+              value={residentId || residents[0]?.id || ''}
+              onChange={(id) => {
+                setResidentId(id);
+                const found = residents.find((r) => r.id === id);
+                if (found) setAmount(String(found.monthlyFee));
+              }}
+              required
+            />
             <div>
               <label className="label-warm">Periodo</label>
               <input

@@ -52,7 +52,7 @@ export function UsersManagementPage() {
   const { profile, tenants, activeTenant, residents, canEdit } = useApp();
   const canManageUsers = canEdit('users');
 
-  const [displayMode, setDisplayMode] = useViewDisplayMode('users_management', 'cards');
+  const [displayMode, setDisplayMode] = useViewDisplayMode('users_management', 'table');
   const accessibleTenantIds = useMemo(() => tenants.map((t) => t.id), [tenants]);
 
   const [users, setUsers] = useState<AppUser[]>([]);

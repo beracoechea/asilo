@@ -28,6 +28,7 @@ import {
   type FindingInsight,
   type TimePointSeries,
 } from '../components/DataViewPrimitives';
+import { ScheduleTimesEditor } from '../components/FormPickers';
 import { ResidentFormModal } from '../components/ResidentFormModal';
 import { ResidentStatsPanel } from '../components/ResidentStatsPanel';
 import {
@@ -105,9 +106,9 @@ export function ResidentClinicalPage() {
   const [showEditResidentModal, setShowEditResidentModal] = useState(false);
 
   // Modos de visualización por sub-sección del expediente
-  const [vitalsMode, setVitalsMode] = useViewDisplayMode('resident_vitals', 'cards');
-  const [medsMode, setMedsMode] = useViewDisplayMode('resident_meds', 'cards');
-  const [notesMode, setNotesMode] = useViewDisplayMode('resident_notes', 'cards');
+  const [vitalsMode, setVitalsMode] = useViewDisplayMode('resident_vitals', 'table');
+  const [medsMode, setMedsMode] = useViewDisplayMode('resident_meds', 'table');
+  const [notesMode, setNotesMode] = useViewDisplayMode('resident_notes', 'table');
 
   const [vitals, setVitals] = useState<VitalRecord[]>([]);
   const [medications, setMedications] = useState<Medication[]>([]);
@@ -133,7 +134,7 @@ export function ResidentClinicalPage() {
   const [medDosage, setMedDosage] = useState('');
   const [medRoute, setMedRoute] = useState<MedicationRoute>('oral');
   const [medFreq, setMedFreq] = useState('Cada 12 horas');
-  const [medTimes, setMedTimes] = useState('08:00, 20:00');
+  const [medTimes, setMedTimes] = useState<string[]>(['08:00', '20:00']);
   const [medStock, setMedStock] = useState('30');
   const [medThreshold, setMedThreshold] = useState('8');
   const [medUnit, setMedUnit] = useState('tabletas');
@@ -400,10 +401,7 @@ export function ResidentClinicalPage() {
         presentation: medUnit,
         route: medRoute,
         frequency: medFreq,
-        scheduleTimes: medTimes
-          .split(',')
-          .map((t) => t.trim())
-          .filter(Boolean),
+        scheduleTimes: medTimes.map((t) => t.trim()).filter(Boolean),
         stockCount: Number(medStock) || 0,
         reorderThreshold: Number(medThreshold) || 5,
         unit: medUnit,
@@ -1034,22 +1032,13 @@ export function ResidentClinicalPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="label-warm">Frecuencia</label>
                   <input
                     type="text"
                     value={medFreq}
                     onChange={(e) => setMedFreq(e.target.value)}
-                    className="input-warm"
-                  />
-                </div>
-                <div>
-                  <label className="label-warm">Horarios (coma)</label>
-                  <input
-                    type="text"
-                    value={medTimes}
-                    onChange={(e) => setMedTimes(e.target.value)}
                     className="input-warm"
                   />
                 </div>
@@ -1072,6 +1061,13 @@ export function ResidentClinicalPage() {
                   />
                 </div>
               </div>
+
+              <ScheduleTimesEditor
+                value={medTimes}
+                onChange={setMedTimes}
+                label="Horarios de administración"
+                hint="Un horario por casilla para proyectar con claridad cada toma."
+              />
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>

@@ -65,7 +65,7 @@ export function FamilyDashboardPage() {
   } = useApp();
   const navigate = useNavigate();
 
-  const [displayMode, setDisplayMode] = useViewDisplayMode('family_dashboard', 'cards');
+  const [displayMode, setDisplayMode] = useViewDisplayMode('family_dashboard', 'table');
   const [vitals, setVitals] = useState<VitalRecord[]>([]);
   const [medications, setMedications] = useState<Medication[]>([]);
   const [notes, setNotes] = useState<DailyNote[]>([]);

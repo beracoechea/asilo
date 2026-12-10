@@ -16,7 +16,7 @@ export type ViewDisplayMode = 'cards' | 'table' | 'metrics';
 
 export function useViewDisplayMode(
   storageKey: string,
-  defaultMode: ViewDisplayMode = 'cards'
+  defaultMode: ViewDisplayMode = 'table'
 ): [ViewDisplayMode, (mode: ViewDisplayMode) => void] {
   const fullKey = `asilocare_view_mode_${storageKey}`;
   const [mode, setModeState] = useState<ViewDisplayMode>(() => {

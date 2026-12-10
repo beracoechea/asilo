@@ -13,6 +13,7 @@ import {
   type FindingInsight,
   type TimePointSeries,
 } from '../components/DataViewPrimitives';
+import { SearchableResidentPicker } from '../components/FormPickers';
 import {
   createAppointment,
   subscribeAppointments,
@@ -33,7 +34,7 @@ export function SchedulePage() {
     ? selectedResident?.id || residents[0]?.id || null
     : null;
 
-  const [displayMode, setDisplayMode] = useViewDisplayMode('schedule_appts', 'cards');
+  const [displayMode, setDisplayMode] = useViewDisplayMode('schedule_appts', 'table');
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [residentId, setResidentId] = useState(residents[0]?.id || '');
@@ -261,20 +262,12 @@ export function SchedulePage() {
         >
           <h3 className="text-base font-extrabold text-ink">Nueva Cita en Agenda</h3>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="label-warm">Residente</label>
-              <select
-                value={residentId || residents[0]?.id || ''}
-                onChange={(e) => setResidentId(e.target.value)}
-                className="input-warm"
-              >
-                {residents.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    Hab. {r.roomNumber} · {r.fullName}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <SearchableResidentPicker
+              residents={residents}
+              value={residentId || residents[0]?.id || ''}
+              onChange={setResidentId}
+              required
+            />
             <div>
               <label className="label-warm">Tipo de evento</label>
               <select

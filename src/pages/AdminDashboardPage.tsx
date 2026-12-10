@@ -42,7 +42,7 @@ export function AdminDashboardPage() {
 
   const canEditAdmin = canEdit('admin');
 
-  const [displayMode, setDisplayMode] = useViewDisplayMode('admin_residences', 'cards');
+  const [displayMode, setDisplayMode] = useViewDisplayMode('admin_residences', 'table');
   const [medications, setMedications] = useState<Medication[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [tab, setTab] = useState<'residences' | 'settings' | 'new_residence'>('residences');
