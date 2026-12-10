@@ -1,0 +1,290 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================
+    // Funciones auxiliares de autenticación, rol y multi-tenant
+    // =========================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDocPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function hasUserProfile() {
+      return isSignedIn() && exists(userDocPath());
+    }
+
+    function userProfile() {
+      return get(userDocPath()).data;
+    }
+
+    function belongsToTenant(tenantId) {
+      return hasUserProfile()
+        && userProfile().active != false
+        && tenantId in userProfile().tenantIds;
+    }
+
+    function userRole() {
+      return userProfile().role;
+    }
+
+    function isAdmin() {
+      return userRole() == 'admin';
+    }
+
+    function isStaffOrAdmin() {
+      return userRole() == 'admin' || userRole() == 'staff';
+    }
+
+    function isFamily() {
+      return userRole() == 'family';
+    }
+
+    function isLinkedResident(residentId) {
+      return residentId != null
+        && userProfile().linkedResidentIds is list
+        && residentId in userProfile().linkedResidentIds;
+    }
+
+    // Permite el alta atómica inicial de una nueva residencia aislada + su primer admin
+    function isSafeInitialTenantBootstrap(uid) {
+      let tids = request.resource.data.tenantIds;
+      return isSignedIn()
+        && request.auth.uid == uid
+        && !exists(userDocPath())
+        && request.resource.data.role == 'admin'
+        && tids is list
+        && tids.size() == 1
+        && !exists(/databases/$(database)/documents/tenants/$(tids[0]))
+        && getAfter(/databases/$(database)/documents/tenants/$(tids[0])).data.ownerUid == request.auth.uid;
+    }
+
+    // =========================================================
+    // Colección global de usuarios y tokens FCM privados
+    // =========================================================
+    match /users/{uid} {
+      allow read: if isSignedIn() && (
+        request.auth.uid == uid ||
+        (hasUserProfile() && isAdmin() && resource.data.tenantIds.hasAny(userProfile().tenantIds))
+      );
+
+      // Creación: primer admin creando una nueva sede aislada, o un admin existente para su sede
+      allow create: if isSafeInitialTenantBootstrap(uid) || (
+        hasUserProfile()
+        && isAdmin()
+        && request.resource.data.tenantIds is list
+        && request.resource.data.tenantIds.size() > 0
+        && userProfile().tenantIds.hasAll(request.resource.data.tenantIds)
+      );
+
+      // Actualización: solo admin que comparta sede (y no pueda inyectar tenantIds ajenos)
+      allow update: if hasUserProfile() && isAdmin()
+        && resource.data.tenantIds.hasAny(userProfile().tenantIds)
+        && userProfile().tenantIds.hasAll(request.resource.data.tenantIds);
+
+      allow delete: if false;
+
+      // Tokens Push FCM estrictamente privados por usuario
+      match /fcmTokens/{tokenId} {
+        allow read, create, update, delete: if isSignedIn() && request.auth.uid == uid;
+      }
+    }
+
+    // =========================================================
+    // Colección de Residencias / Casas de Asilo (Multi-tenant)
+    // =========================================================
+    match /tenants/{tenantId} {
+      allow read: if belongsToTenant(tenantId);
+
+      // Creación de una nueva residencia aislada
+      allow create: if isSignedIn()
+        && !exists(/databases/$(database)/documents/tenants/$(tenantId))
+        && request.resource.data.ownerUid == request.auth.uid;
+
+      // Edición de configuración de sede únicamente por admin de esa sede
+      allow update: if belongsToTenant(tenantId) && isAdmin();
+
+      allow delete: if false;
+
+      // -------------------------------------------------------
+      // Adultos Mayores / Residentes de la casa de asilo
+      // -------------------------------------------------------
+      match /residents/{residentId} {
+        allow read: if belongsToTenant(tenantId) && (
+          isStaffOrAdmin() ||
+          (isFamily() && (
+            isLinkedResident(residentId) ||
+            (resource.data.familyUserIds is list && request.auth.uid in resource.data.familyUserIds)
+          ))
+        );
+
+        allow create, update: if belongsToTenant(tenantId)
+          && isStaffOrAdmin()
+          && request.resource.data.tenantId == tenantId;
+
+        allow delete: if belongsToTenant(tenantId) && isAdmin();
+
+        // Soporte adicional por si se consultan subcolecciones directas del residente
+        match /{subcollection}/{recordId} {
+          allow read: if belongsToTenant(tenantId)
+            && subcollection in ['vitals', 'medications', 'medicationLogs', 'dailyNotes', 'appointments']
+            && (isStaffOrAdmin() || (isFamily() && isLinkedResident(residentId)));
+
+          allow create, update: if belongsToTenant(tenantId)
+            && subcollection in ['vitals', 'medications', 'medicationLogs', 'dailyNotes', 'appointments']
+            && isStaffOrAdmin();
+
+          allow delete: if belongsToTenant(tenantId) && isAdmin();
+        }
+      }
+
+      // -------------------------------------------------------
+      // Signos Vitales
+      // -------------------------------------------------------
+      match /vitals/{vitalId} {
+        allow read: if belongsToTenant(tenantId) && (
+          isStaffOrAdmin() ||
+          (isFamily() && isLinkedResident(resource.data.residentId))
+        );
+
+        allow create, update: if belongsToTenant(tenantId)
+          && isStaffOrAdmin()
+          && request.resource.data.tenantId == tenantId;
+
+        allow delete: if belongsToTenant(tenantId) && isAdmin();
+      }
+
+      // -------------------------------------------------------
+      // Medicamentos e Inventario por Residente
+      // -------------------------------------------------------
+      match /medications/{medicationId} {
+        allow read: if belongsToTenant(tenantId) && (
+          isStaffOrAdmin() ||
+          (isFamily() && isLinkedResident(resource.data.residentId))
+        );
+
+        allow create, update: if belongsToTenant(tenantId)
+          && isStaffOrAdmin()
+          && request.resource.data.tenantId == tenantId;
+
+        allow delete: if belongsToTenant(tenantId) && isAdmin();
+      }
+
+      // -------------------------------------------------------
+      // Bitácora / Kardex de Administración de Medicamentos
+      // -------------------------------------------------------
+      match /medicationLogs/{logId} {
+        allow read: if belongsToTenant(tenantId) && (
+          isStaffOrAdmin() ||
+          (isFamily() && isLinkedResident(resource.data.residentId))
+        );
+
+        allow create, update: if belongsToTenant(tenantId)
+          && isStaffOrAdmin()
+          && request.resource.data.tenantId == tenantId;
+
+        allow delete: if belongsToTenant(tenantId) && isAdmin();
+      }
+
+      // -------------------------------------------------------
+      // Notas Clínicas Diarias
+      // -------------------------------------------------------
+      match /dailyNotes/{noteId} {
+        allow read: if belongsToTenant(tenantId) && (
+          isStaffOrAdmin() ||
+          (isFamily() && isLinkedResident(resource.data.residentId) && resource.data.visibleToFamily == true)
+        );
+
+        allow create, update: if belongsToTenant(tenantId)
+          && isStaffOrAdmin()
+          && request.resource.data.tenantId == tenantId;
+
+        allow delete: if belongsToTenant(tenantId) && isAdmin();
+      }
+
+      // -------------------------------------------------------
+      // Citas Médicas, Terapias y Visitas Familiares
+      // -------------------------------------------------------
+      match /appointments/{appointmentId} {
+        allow read: if belongsToTenant(tenantId) && (
+          isStaffOrAdmin() ||
+          (isFamily() && isLinkedResident(resource.data.residentId))
+        );
+
+        allow create, update: if belongsToTenant(tenantId)
+          && isStaffOrAdmin()
+          && request.resource.data.tenantId == tenantId;
+
+        allow delete: if belongsToTenant(tenantId) && isAdmin();
+      }
+
+      // -------------------------------------------------------
+      // Entrega de Turno (Uso estrictamente interno: staff/admin)
+      // -------------------------------------------------------
+      match /shiftHandoffs/{handoffId} {
+        allow read: if belongsToTenant(tenantId) && isStaffOrAdmin();
+
+        allow create, update: if belongsToTenant(tenantId)
+          && isStaffOrAdmin()
+          && request.resource.data.tenantId == tenantId;
+
+        allow delete: if belongsToTenant(tenantId) && isAdmin();
+      }
+
+      // -------------------------------------------------------
+      // Pagos y Comprobantes (Gestión exclusiva admin; lectura propia para familiar vinculado)
+      // -------------------------------------------------------
+      match /payments/{paymentId} {
+        allow read: if belongsToTenant(tenantId) && (
+          isAdmin() ||
+          (userRole() == 'staff') ||
+          (isFamily() && isLinkedResident(resource.data.residentId))
+        );
+
+        allow create, update: if belongsToTenant(tenantId)
+          && isAdmin()
+          && request.resource.data.tenantId == tenantId;
+
+        allow delete: if belongsToTenant(tenantId) && isAdmin();
+      }
+
+      // -------------------------------------------------------
+      // Notificaciones (Internas y Familiares -> Dispara FCM en Cloud Functions)
+      // -------------------------------------------------------
+      match /notifications/{notificationId} {
+        allow read: if belongsToTenant(tenantId) && (
+          (isStaffOrAdmin() && (
+            resource.data.targetAudience == 'staff_and_admin' ||
+            request.auth.uid in resource.data.targetUserIds ||
+            isAdmin()
+          )) ||
+          (isFamily() && (
+            (resource.data.targetAudience == 'linked_family' && isLinkedResident(resource.data.residentId)) ||
+            request.auth.uid in resource.data.targetUserIds
+          ))
+        );
+
+        allow create: if belongsToTenant(tenantId)
+          && isStaffOrAdmin()
+          && request.resource.data.tenantId == tenantId;
+
+        // Marcar notificación como leída únicamente modificando readBy
+        allow update: if belongsToTenant(tenantId)
+          && (
+            isStaffOrAdmin() ||
+            (isFamily() && (
+              (resource.data.targetAudience == 'linked_family' && isLinkedResident(resource.data.residentId)) ||
+              request.auth.uid in resource.data.targetUserIds
+            ))
+          )
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy']);
+
+        allow delete: if belongsToTenant(tenantId) && isAdmin();
+      }
+    }
+  }
+}

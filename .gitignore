@@ -1,0 +1,32 @@
+# Dependencies
+node_modules
+functions/node_modules
+
+# Build outputs
+dist
+dist-ssr
+functions/lib
+*.local
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Firebase
+.firebase
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+
+# Editor & OS
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+Thumbs.db
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

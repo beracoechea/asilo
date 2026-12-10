@@ -1,0 +1,50 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-tap-highlight-color: transparent;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: #FAF7F2;
+    color: #1F2D26;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+}
+
+@layer components {
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 rounded-2xl bg-sage-600 text-white font-semibold shadow-warm hover:bg-sage-700 active:scale-[0.99] transition-all disabled:opacity-50 disabled:pointer-events-none;
+  }
+
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 rounded-2xl bg-white border border-cream-200 text-ink font-semibold shadow-sm hover:bg-cream-100 active:scale-[0.99] transition-all disabled:opacity-50 disabled:pointer-events-none;
+  }
+
+  .btn-danger {
+    @apply inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 rounded-2xl bg-terracotta-500 text-white font-semibold shadow-sm hover:bg-terracotta-600 active:scale-[0.99] transition-all disabled:opacity-50;
+  }
+
+  .card-warm {
+    @apply bg-white rounded-3xl border border-cream-200/80 shadow-warm;
+  }
+
+  .input-warm {
+    @apply w-full min-h-[48px] px-4 py-3 rounded-2xl bg-cream-50 border border-cream-200 text-ink placeholder:text-ink-soft focus:outline-none focus:ring-2 focus:ring-sage-500/40 focus:border-sage-600 transition-all;
+  }
+
+  .label-warm {
+    @apply block text-sm font-semibold text-ink mb-1.5;
+  }
+}
+
+/* Safe area padding for standalone mobile PWA */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0.75rem);
+}
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
