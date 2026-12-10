@@ -12,6 +12,8 @@ import {
 import { auth, initOptionalAnalytics } from '../lib/firebase';
 import {
   resolveOrClaimUserProfile,
+  subscribeUserProfile,
+  getEffectivePermissions,
   getTenantsForUser,
   subscribeTenant,
   subscribeResidents,
@@ -23,7 +25,14 @@ import {
   requestAndRegisterFcmToken,
   unregisterCurrentFcmToken,
 } from '../services/notifications';
-import type { AppNotification, AppUser, Resident, Tenant } from '../types';
+import type {
+  AppModuleKey,
+  AppNotification,
+  AppUser,
+  ModulePermissionsMap,
+  Resident,
+  Tenant,
+} from '../types';
 
 interface ForegroundPushBanner {
   id: string;
@@ -40,6 +49,9 @@ export interface SessionHydrationResult {
 interface AppContextValue {
   firebaseUser: FirebaseUser | null;
   profile: AppUser | null;
+  permissions: ModulePermissionsMap;
+  canView: (moduleKey: AppModuleKey) => boolean;
+  canEdit: (moduleKey: AppModuleKey) => boolean;
   tenants: Tenant[];
   activeTenant: Tenant | null;
   activeTenantId: string | null;
@@ -55,15 +67,14 @@ interface AppContextValue {
   needsBootstrap: boolean;
   selectTenant: (tenantId: string) => void;
   selectResident: (residentId: string) => void;
-  signInWithGoogle: (preferredTenantId?: string) => Promise<SessionHydrationResult>;
+  signInWithGoogle: () => Promise<SessionHydrationResult>;
   sendPhoneOtp: (
     phoneNumberE164: string,
     appVerifier: ApplicationVerifier
   ) => Promise<ConfirmationResult>;
   verifyPhoneOtp: (
     confirmationResult: ConfirmationResult,
-    otpCode: string,
-    preferredTenantId?: string
+    otpCode: string
   ) => Promise<SessionHydrationResult>;
   registerAndBootstrapFirstSede: (params: {
     fullName: string;
@@ -116,8 +127,44 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  const applyUserDoc = useCallback(async (userDoc: AppUser): Promise<SessionHydrationResult> => {
+    setNeedsBootstrap(false);
+    setProfile(userDoc);
+
+    const userTenants = await getTenantsForUser(userDoc);
+    setTenants(userTenants);
+
+    const availableIds = userTenants.map((t) => t.id);
+    const savedTid = localStorage.getItem(ACTIVE_TENANT_STORAGE_KEY);
+    const validTid =
+      savedTid && availableIds.includes(savedTid)
+        ? savedTid
+        : availableIds[0] || userDoc.tenantIds[0] || null;
+
+    setActiveTenantId(validTid);
+    if (validTid) {
+      localStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, validTid);
+    }
+
+    if (userDoc.role === 'family') {
+      const savedRid = localStorage.getItem(ACTIVE_RESIDENT_STORAGE_KEY);
+      const validRid =
+        savedRid && userDoc.linkedResidentIds.includes(savedRid)
+          ? savedRid
+          : userDoc.linkedResidentIds.length === 1
+          ? userDoc.linkedResidentIds[0]
+          : null;
+      setSelectedResidentId(validRid);
+      if (validRid) {
+        localStorage.setItem(ACTIVE_RESIDENT_STORAGE_KEY, validRid);
+      }
+    }
+
+    return { profile: userDoc, tenants: userTenants, needsBootstrap: false };
+  }, []);
+
   const hydrateUserSession = useCallback(
-    async (fbUser: FirebaseUser, preferredTenantId?: string): Promise<SessionHydrationResult> => {
+    async (fbUser: FirebaseUser): Promise<SessionHydrationResult> => {
       const userDoc = await resolveOrClaimUserProfile(fbUser);
       if (!userDoc) {
         setProfile(null);
@@ -126,44 +173,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setNeedsBootstrap(true);
         return { profile: null, tenants: [], needsBootstrap: true };
       }
-
-      setNeedsBootstrap(false);
-      setProfile(userDoc);
-      const userTenants = await getTenantsForUser(userDoc.tenantIds || []);
-      setTenants(userTenants);
-
-      const savedTid = preferredTenantId || localStorage.getItem(ACTIVE_TENANT_STORAGE_KEY);
-      const validTid =
-        savedTid && userDoc.tenantIds.includes(savedTid)
-          ? savedTid
-          : userDoc.tenantIds[0] || null;
-
-      setActiveTenantId(validTid);
-      if (validTid) {
-        localStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, validTid);
-      }
-
-      if (userDoc.role === 'family') {
-        const savedRid = localStorage.getItem(ACTIVE_RESIDENT_STORAGE_KEY);
-        const validRid =
-          savedRid && userDoc.linkedResidentIds.includes(savedRid)
-            ? savedRid
-            : userDoc.linkedResidentIds.length === 1
-            ? userDoc.linkedResidentIds[0]
-            : null;
-        setSelectedResidentId(validRid);
-        if (validRid) {
-          localStorage.setItem(ACTIVE_RESIDENT_STORAGE_KEY, validRid);
-        }
-      }
-
-      return { profile: userDoc, tenants: userTenants, needsBootstrap: false };
+      return applyUserDoc(userDoc);
     },
-    []
+    [applyUserDoc]
   );
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+    let unsubProfile: (() => void) | null = null;
+
+    const unsubAuth = onAuthStateChanged(auth, async (fbUser) => {
+      if (unsubProfile) {
+        unsubProfile();
+        unsubProfile = null;
+      }
+
       setFirebaseUser(fbUser);
       if (!fbUser) {
         setProfile(null);
@@ -175,14 +198,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setLoadingAuth(false);
         return;
       }
+
       try {
-        await hydrateUserSession(fbUser);
+        const res = await hydrateUserSession(fbUser);
+        if (res.profile) {
+          unsubProfile = subscribeUserProfile(fbUser.uid, (liveUser) => {
+            if (liveUser) {
+              applyUserDoc(liveUser);
+            }
+          });
+        }
       } finally {
         setLoadingAuth(false);
       }
     });
-    return () => unsub();
-  }, [hydrateUserSession]);
+
+    return () => {
+      unsubAuth();
+      if (unsubProfile) unsubProfile();
+    };
+  }, [hydrateUserSession, applyUserDoc]);
 
   // Escucha en tiempo real de la residencia activa
   useEffect(() => {
@@ -202,7 +237,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => unsub();
   }, [activeTenantId, profile]);
 
-  // Escucha en tiempo real de residentes permitidos en la sede activa
+  // Escucha en tiempo real de residentes permitidos
   useEffect(() => {
     if (!activeTenantId || !profile) {
       setResidents([]);
@@ -213,12 +248,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (profile.role === 'family' && list.length === 1) {
         setSelectedResidentId(list[0].id);
         localStorage.setItem(ACTIVE_RESIDENT_STORAGE_KEY, list[0].id);
+        if (list[0].tenantId && list[0].tenantId !== activeTenantId) {
+          setActiveTenantId(list[0].tenantId);
+          localStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, list[0].tenantId);
+        }
       }
     });
     return () => unsub();
   }, [activeTenantId, profile]);
 
-  // Escucha en tiempo real de notificaciones filtradas por rol y residente
+  // Escucha en tiempo real de notificaciones
   useEffect(() => {
     if (!activeTenantId || !profile) {
       setNotifications([]);
@@ -251,25 +290,49 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => dispose();
   }, [profile]);
 
+  const permissions = useMemo(() => getEffectivePermissions(profile), [profile]);
+
+  const canView = useCallback(
+    (moduleKey: AppModuleKey): boolean => {
+      if (!profile || !profile.active) return false;
+      return Boolean(permissions[moduleKey]?.view);
+    },
+    [profile, permissions]
+  );
+
+  const canEdit = useCallback(
+    (moduleKey: AppModuleKey): boolean => {
+      if (!profile || !profile.active) return false;
+      if (profile.role === 'family') return false;
+      return Boolean(permissions[moduleKey]?.edit);
+    },
+    [profile, permissions]
+  );
+
   const selectTenant = useCallback((tenantId: string) => {
     setActiveTenantId(tenantId);
     localStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, tenantId);
   }, []);
 
-  const selectResident = useCallback((residentId: string) => {
-    setSelectedResidentId(residentId);
-    localStorage.setItem(ACTIVE_RESIDENT_STORAGE_KEY, residentId);
-  }, []);
-
-  const signInWithGoogle = useCallback(
-    async (preferredTenantId?: string) => {
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
-      const cred = await signInWithPopup(auth, provider);
-      return hydrateUserSession(cred.user, preferredTenantId);
+  const selectResident = useCallback(
+    (residentId: string) => {
+      setSelectedResidentId(residentId);
+      localStorage.setItem(ACTIVE_RESIDENT_STORAGE_KEY, residentId);
+      const found = residents.find((r) => r.id === residentId);
+      if (found?.tenantId && found.tenantId !== activeTenantId) {
+        setActiveTenantId(found.tenantId);
+        localStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, found.tenantId);
+      }
     },
-    [hydrateUserSession]
+    [residents, activeTenantId]
   );
+
+  const signInWithGoogle = useCallback(async () => {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    const cred = await signInWithPopup(auth, provider);
+    return hydrateUserSession(cred.user);
+  }, [hydrateUserSession]);
 
   const sendPhoneOtp = useCallback(
     async (phoneNumberE164: string, appVerifier: ApplicationVerifier) => {
@@ -279,13 +342,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const verifyPhoneOtp = useCallback(
-    async (
-      confirmationResult: ConfirmationResult,
-      otpCode: string,
-      preferredTenantId?: string
-    ) => {
+    async (confirmationResult: ConfirmationResult, otpCode: string) => {
       const cred = await confirmationResult.confirm(otpCode.trim());
-      return hydrateUserSession(cred.user, preferredTenantId);
+      return hydrateUserSession(cred.user);
     },
     [hydrateUserSession]
   );
@@ -330,7 +389,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const enablePushNotifications = useCallback(async () => {
     if (!profile || !activeTenantId) {
-      return { ok: false, reason: 'Inicia sesión y selecciona una residencia primero.' };
+      return { ok: false, reason: 'Inicia sesión primero.' };
     }
     return requestAndRegisterFcmToken({ uid: profile.uid, tenantId: activeTenantId });
   }, [profile, activeTenantId]);
@@ -349,10 +408,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (user.role === 'family') {
       return user.linkedResidentIds.length === 1 ? '/family' : '/select-resident';
     }
-    if (user.role === 'admin') {
-      return '/admin';
-    }
-    return '/residents';
+
+    const eff = getEffectivePermissions(user);
+    const orderedRoutes: Array<{ mod: AppModuleKey; path: string }> = [
+      { mod: 'admin', path: '/admin' },
+      { mod: 'residents', path: '/residents' },
+      { mod: 'users', path: '/users' },
+      { mod: 'medications', path: '/medications' },
+      { mod: 'handoff', path: '/handoff' },
+      { mod: 'stats', path: '/stats' },
+      { mod: 'schedule', path: '/schedule' },
+      { mod: 'payments', path: '/payments' },
+      { mod: 'notifications', path: '/notifications' },
+    ];
+    const match = orderedRoutes.find((r) => eff[r.mod]?.view);
+    return match ? match.path : '/notifications';
   }, []);
 
   const selectedResident = useMemo(() => {
@@ -361,8 +431,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const found = residents.find((r) => r.id === selectedResidentId);
       if (found) return found;
     }
-    return profile?.role === 'family' && residents.length === 1 ? residents[0] : residents[0] || null;
-  }, [residents, selectedResidentId, profile]);
+    return residents[0] || null;
+  }, [residents, selectedResidentId]);
 
   const unreadNotificationsCount = useMemo(() => {
     if (!profile) return 0;
@@ -373,6 +443,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     () => ({
       firebaseUser,
       profile,
+      permissions,
+      canView,
+      canEdit,
       tenants,
       activeTenant,
       activeTenantId,
@@ -399,6 +472,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [
       firebaseUser,
       profile,
+      permissions,
+      canView,
+      canEdit,
       tenants,
       activeTenant,
       activeTenantId,

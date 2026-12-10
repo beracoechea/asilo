@@ -2,21 +2,23 @@ import React from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
   Activity,
+  ArrowLeftRight,
   Bell,
   Building2,
   Calendar,
   ClipboardList,
   CreditCard,
   HeartHandshake,
+  KeyRound,
   LogOut,
   Pill,
   ShieldCheck,
   Users,
   WifiOff,
   X,
-  ArrowLeftRight,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import type { AppModuleKey } from '../types';
 import { ROLE_LABELS, getInitials } from '../utils/format';
 
 interface NavItem {
@@ -24,12 +26,14 @@ interface NavItem {
   label: string;
   shortLabel: string;
   icon: React.ComponentType<{ className?: string }>;
+  moduleKey?: AppModuleKey;
   badge?: number;
 }
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const {
     profile,
+    canView,
     tenants,
     activeTenant,
     activeTenantId,
@@ -46,13 +50,80 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   if (!profile) return <>{children}</>;
 
+  const operationalCandidates: NavItem[] = [
+    {
+      to: '/admin',
+      label: 'Dirección y Residencias',
+      shortLabel: 'Dirección',
+      icon: ShieldCheck,
+      moduleKey: 'admin',
+    },
+    {
+      to: '/users',
+      label: 'Usuarios y Permisos',
+      shortLabel: 'Usuarios',
+      icon: KeyRound,
+      moduleKey: 'users',
+    },
+    {
+      to: '/residents',
+      label: 'Adultos Mayores',
+      shortLabel: 'Residentes',
+      icon: Users,
+      moduleKey: 'residents',
+    },
+    {
+      to: '/stats',
+      label: 'Estadísticas Clínicas',
+      shortLabel: 'Gráficas',
+      icon: Activity,
+      moduleKey: 'stats',
+    },
+    {
+      to: '/medications',
+      label: 'Medicamentos y Botiquín',
+      shortLabel: 'Botiquín',
+      icon: Pill,
+      moduleKey: 'medications',
+    },
+    {
+      to: '/handoff',
+      label: 'Entrega de Turno',
+      shortLabel: 'Turno',
+      icon: ClipboardList,
+      moduleKey: 'handoff',
+    },
+    {
+      to: '/schedule',
+      label: 'Agenda y Visitas',
+      shortLabel: 'Agenda',
+      icon: Calendar,
+      moduleKey: 'schedule',
+    },
+    {
+      to: '/payments',
+      label: 'Pagos y Estado de Cuenta',
+      shortLabel: 'Pagos',
+      icon: CreditCard,
+      moduleKey: 'payments',
+    },
+    {
+      to: '/notifications',
+      label: 'Centro de Avisos',
+      shortLabel: 'Avisos',
+      icon: Bell,
+      moduleKey: 'notifications',
+      badge: unreadNotificationsCount,
+    },
+  ];
+
   const navItems: NavItem[] =
     profile.role === 'family'
       ? [
           {
             to: '/family',
-            label: 'Seguimiento Familiar',
-            shortLabel: 'Familiar',
+            label: 'Apartado del Paciente',
+            shortLabel: 'Paciente',
             icon: HeartHandshake,
           },
           {
@@ -81,102 +152,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             badge: unreadNotificationsCount,
           },
         ]
-      : profile.role === 'admin'
-      ? [
-          {
-            to: '/admin',
-            label: 'Panel de Dirección',
-            shortLabel: 'Sede',
-            icon: ShieldCheck,
-          },
-          {
-            to: '/residents',
-            label: 'Directorio Clínico',
-            shortLabel: 'Residentes',
-            icon: Users,
-          },
-          {
-            to: '/stats',
-            label: 'Estadísticas Comparativas',
-            shortLabel: 'Gráficas',
-            icon: Activity,
-          },
-          {
-            to: '/medications',
-            label: 'Medicamentos y Resurtido',
-            shortLabel: 'Botiquín',
-            icon: Pill,
-          },
-          {
-            to: '/handoff',
-            label: 'Entrega de Turno',
-            shortLabel: 'Turno',
-            icon: ClipboardList,
-          },
-          {
-            to: '/schedule',
-            label: 'Agenda y Visitas',
-            shortLabel: 'Agenda',
-            icon: Calendar,
-          },
-          {
-            to: '/payments',
-            label: 'Módulo de Pagos',
-            shortLabel: 'Pagos',
-            icon: CreditCard,
-          },
-          {
-            to: '/notifications',
-            label: 'Centro de Avisos',
-            shortLabel: 'Avisos',
-            icon: Bell,
-            badge: unreadNotificationsCount,
-          },
-        ]
-      : [
-          {
-            to: '/residents',
-            label: 'Directorio de Residentes',
-            shortLabel: 'Residentes',
-            icon: Users,
-          },
-          {
-            to: '/stats',
-            label: 'Estadísticas Clínicas',
-            shortLabel: 'Signos',
-            icon: Activity,
-          },
-          {
-            to: '/medications',
-            label: 'Control de Medicamentos',
-            shortLabel: 'Botiquín',
-            icon: Pill,
-          },
-          {
-            to: '/handoff',
-            label: 'Entrega de Turno',
-            shortLabel: 'Turno',
-            icon: ClipboardList,
-          },
-          {
-            to: '/schedule',
-            label: 'Agenda y Citas',
-            shortLabel: 'Agenda',
-            icon: Calendar,
-          },
-          {
-            to: '/notifications',
-            label: 'Notificaciones',
-            shortLabel: 'Avisos',
-            icon: Bell,
-            badge: unreadNotificationsCount,
-          },
-        ];
+      : operationalCandidates.filter((item) => !item.moduleKey || canView(item.moduleKey));
 
-  const mobileBottomItems =
-    profile.role === 'admin'
-      ? [navItems[0], navItems[1], navItems[3], navItems[6], navItems[7]]
-      : navItems.slice(0, 5);
+  const mobileBottomItems = navItems.slice(0, 5);
 
   const handleLogout = async () => {
     await signOut();
@@ -197,15 +175,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 AsiloCare
               </p>
               <p className="text-xs text-ink-muted mt-1 truncate">
-                {activeTenant?.name || 'Cargando sede...'}
+                {activeTenant?.name || 'Cargando residencia...'}
               </p>
             </div>
           </div>
 
-          {tenants.length > 1 && (
+          {profile.role !== 'family' && tenants.length > 1 && (
             <div className="mt-4">
               <label className="text-[11px] font-bold uppercase tracking-wider text-ink-soft block mb-1">
-                Residencia Activa
+                Residencia Seleccionada
               </label>
               <select
                 value={activeTenantId || ''}
@@ -227,7 +205,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               onClick={() => navigate('/select-resident')}
               className="mt-3 w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-sage-50 text-sage-800 text-xs font-semibold hover:bg-sage-100 transition"
             >
-              <span className="truncate">Familiar: {selectedResident.preferredName || selectedResident.fullName}</span>
+              <span className="truncate">
+                Paciente: {selectedResident.preferredName || selectedResident.fullName}
+              </span>
               <ArrowLeftRight className="w-3.5 h-3.5 shrink-0 ml-2" />
             </button>
           )}
@@ -285,13 +265,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Contenedor Principal */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Topbar Móvil y Estado de Conexión */}
         <header className="sticky top-0 z-30 bg-cream/95 backdrop-blur-md border-b border-cream-200/80 pt-safe">
           {!isOnline && (
             <div className="bg-amber-100 text-amber-950 px-4 py-2 text-xs font-semibold flex items-center justify-center gap-2">
               <WifiOff className="w-4 h-4 shrink-0" />
               <span>
-                Modo sin conexión activo · Puedes consultar fichas y registrar notas; se sincronizarán al reconectar.
+                Modo sin conexión activo · Tus consultas y registros se sincronizarán al reconectar.
               </span>
             </div>
           )}
@@ -303,7 +282,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  {tenants.length > 1 ? (
+                  {profile.role !== 'family' && tenants.length > 1 ? (
                     <select
                       value={activeTenantId || ''}
                       onChange={(e) => selectTenant(e.target.value)}
@@ -327,7 +306,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </div>
                 <p className="text-xs text-ink-muted truncate">
                   {profile.role === 'family' && selectedResident
-                    ? `Adulto mayor: ${selectedResident.fullName} · Hab. ${selectedResident.roomNumber}`
+                    ? `Paciente: ${selectedResident.fullName} · Hab. ${selectedResident.roomNumber}`
                     : activeTenant?.address || profile.email || profile.phone}
                 </p>
               </div>
@@ -340,22 +319,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   onClick={() => navigate('/select-resident')}
                   className="px-3 py-2 rounded-xl bg-white border border-cream-200 text-xs font-bold text-sage-700 hover:bg-cream-100 transition"
                 >
-                  Cambiar familiar
+                  Cambiar paciente
                 </button>
               )}
 
-              <NavLink
-                to="/notifications"
-                aria-label="Centro de notificaciones"
-                className="relative w-11 h-11 rounded-2xl bg-white border border-cream-200 flex items-center justify-center text-ink hover:bg-cream-100 transition"
-              >
-                <Bell className="w-5 h-5" />
-                {unreadNotificationsCount > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-terracotta-500 text-white text-[11px] font-bold flex items-center justify-center">
-                    {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
-                  </span>
-                )}
-              </NavLink>
+              {(profile.role === 'family' || canView('notifications')) && (
+                <NavLink
+                  to="/notifications"
+                  aria-label="Centro de notificaciones"
+                  className="relative w-11 h-11 rounded-2xl bg-white border border-cream-200 flex items-center justify-center text-ink hover:bg-cream-100 transition"
+                >
+                  <Bell className="w-5 h-5" />
+                  {unreadNotificationsCount > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-terracotta-500 text-white text-[11px] font-bold flex items-center justify-center">
+                      {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
+                    </span>
+                  )}
+                </NavLink>
+              )}
 
               <button
                 type="button"
@@ -369,7 +350,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        {/* Banner Push en Primer Plano */}
         {foregroundPush && (
           <div className="mx-4 sm:mx-6 lg:mx-8 mt-4 bg-sage-800 text-white rounded-2xl p-4 shadow-warm-lg flex items-start justify-between gap-3">
             <div className="flex items-start gap-3">
@@ -389,38 +369,41 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         )}
 
-        {/* Contenido de la Vista */}
         <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 pb-28 lg:pb-10 max-w-6xl w-full mx-auto">
           {children}
         </main>
 
-        {/* Barra de Navegación Inferior Mobile-First */}
-        <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-cream-200 pb-safe">
-          <div className="grid grid-cols-5 px-2 pt-1.5 pb-1">
-            {mobileBottomItems.map((item) => {
-              const Icon = item.icon;
-              return (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  className={({ isActive }) =>
-                    `relative flex flex-col items-center justify-center py-2 px-1 rounded-2xl text-[11px] font-semibold transition ${
-                      isActive ? 'text-sage-700 bg-sage-50' : 'text-ink-muted'
-                    }`
-                  }
-                >
-                  <Icon className="w-5 h-5 mb-0.5" />
-                  <span className="truncate max-w-full">{item.shortLabel}</span>
-                  {item.badge && item.badge > 0 ? (
-                    <span className="absolute top-1 right-3 w-4 h-4 rounded-full bg-terracotta-500 text-white text-[10px] font-bold flex items-center justify-center">
-                      {item.badge > 9 ? '9' : item.badge}
-                    </span>
-                  ) : null}
-                </NavLink>
-              );
-            })}
-          </div>
-        </nav>
+        {mobileBottomItems.length > 0 && (
+          <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-cream-200 pb-safe">
+            <div
+              className="grid px-2 pt-1.5 pb-1"
+              style={{ gridTemplateColumns: `repeat(${mobileBottomItems.length}, minmax(0, 1fr))` }}
+            >
+              {mobileBottomItems.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    className={({ isActive }) =>
+                      `relative flex flex-col items-center justify-center py-2 px-1 rounded-2xl text-[11px] font-semibold transition ${
+                        isActive ? 'text-sage-700 bg-sage-50' : 'text-ink-muted'
+                      }`
+                    }
+                  >
+                    <Icon className="w-5 h-5 mb-0.5" />
+                    <span className="truncate max-w-full">{item.shortLabel}</span>
+                    {item.badge && item.badge > 0 ? (
+                      <span className="absolute top-1 right-3 w-4 h-4 rounded-full bg-terracotta-500 text-white text-[10px] font-bold flex items-center justify-center">
+                        {item.badge > 9 ? '9' : item.badge}
+                      </span>
+                    ) : null}
+                  </NavLink>
+                );
+              })}
+            </div>
+          </nav>
+        )}
       </div>
     </div>
   );

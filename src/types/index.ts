@@ -2,6 +2,137 @@ export type UserRole = 'admin' | 'staff' | 'family';
 
 export type SubscriptionStatus = 'active' | 'trial' | 'past_due' | 'suspended';
 
+export type AppModuleKey =
+  | 'admin'
+  | 'users'
+  | 'residents'
+  | 'vitals'
+  | 'medications'
+  | 'notes'
+  | 'handoff'
+  | 'stats'
+  | 'schedule'
+  | 'payments'
+  | 'notifications';
+
+export interface ModulePermission {
+  view: boolean;
+  edit: boolean;
+}
+
+export type ModulePermissionsMap = Record<AppModuleKey, ModulePermission>;
+
+export const APP_MODULES_META: Array<{
+  key: AppModuleKey;
+  label: string;
+  description: string;
+}> = [
+  {
+    key: 'residents',
+    label: 'Directorio y Ficha de Residentes',
+    description: 'Listado de adultos mayores, expediente base y contactos de urgencia.',
+  },
+  {
+    key: 'vitals',
+    label: 'Signos Vitales',
+    description: 'Consulta e historial de tomas (P/A, glucosa, FC, temperatura, SpO2).',
+  },
+  {
+    key: 'medications',
+    label: 'Medicamentos, Kardex y Botiquín',
+    description: 'Esquema terapéutico, registro de dosis administradas y resurtido.',
+  },
+  {
+    key: 'notes',
+    label: 'Notas Clínicas Diarias',
+    description: 'Bitácora por turno de estado de ánimo, apetito, hidratación y sueño.',
+  },
+  {
+    key: 'handoff',
+    label: 'Entrega de Turno',
+    description: 'Actas de cambio de guardia, pendientes y residentes prioritarios.',
+  },
+  {
+    key: 'stats',
+    label: 'Estadísticas Comparativas',
+    description: 'Gráficas de tendencias (Día, 3D, Semana, Mes, 6 Meses) y rangos.',
+  },
+  {
+    key: 'schedule',
+    label: 'Agenda de Citas y Visitas',
+    description: 'Consultas médicas, rehabilitación, laboratorio y visitas familiares.',
+  },
+  {
+    key: 'notifications',
+    label: 'Centro de Avisos y Alertas',
+    description: 'Bandeja de alertas clínicas y envío de avisos internos o familiares.',
+  },
+  {
+    key: 'payments',
+    label: 'Pagos y Estado de Cuenta',
+    description: 'Mensualidades, registro de cobros y comprobantes digitales.',
+  },
+  {
+    key: 'users',
+    label: 'Gestión de Usuarios y Permisos',
+    description: 'Alta de enfermeros/personal y control de accesos Ver/Editar por vista.',
+  },
+  {
+    key: 'admin',
+    label: 'Dirección y Residencias',
+    description: 'Configuración de sedes del asilo, capacidad e indicadores generales.',
+  },
+];
+
+export function buildRoleDefaultPermissions(role: UserRole): ModulePermissionsMap {
+  if (role === 'admin') {
+    return {
+      admin: { view: true, edit: true },
+      users: { view: true, edit: true },
+      residents: { view: true, edit: true },
+      vitals: { view: true, edit: true },
+      medications: { view: true, edit: true },
+      notes: { view: true, edit: true },
+      handoff: { view: true, edit: true },
+      stats: { view: true, edit: true },
+      schedule: { view: true, edit: true },
+      payments: { view: true, edit: true },
+      notifications: { view: true, edit: true },
+    };
+  }
+
+  if (role === 'staff') {
+    return {
+      admin: { view: false, edit: false },
+      users: { view: false, edit: false },
+      residents: { view: true, edit: true },
+      vitals: { view: true, edit: true },
+      medications: { view: true, edit: true },
+      notes: { view: true, edit: true },
+      handoff: { view: true, edit: true },
+      stats: { view: true, edit: false },
+      schedule: { view: true, edit: true },
+      payments: { view: false, edit: false },
+      notifications: { view: true, edit: true },
+    };
+  }
+
+  // Rol family: vistas exclusivas del apartado del paciente vinculado en solo lectura
+  return {
+    admin: { view: false, edit: false },
+    users: { view: false, edit: false },
+    residents: { view: false, edit: false },
+    vitals: { view: true, edit: false },
+    medications: { view: true, edit: false },
+    notes: { view: true, edit: false },
+    handoff: { view: false, edit: false },
+    stats: { view: true, edit: false },
+    schedule: { view: true, edit: false },
+    payments: { view: true, edit: false },
+    notifications: { view: true, edit: false },
+  };
+}
+
 export interface VitalReferenceRange {
   min: number;
   max: number;
@@ -49,6 +180,7 @@ export interface AppUser {
   role: UserRole;
   tenantIds: string[];
   linkedResidentIds: string[];
+  permissions?: Partial<ModulePermissionsMap>;
   jobTitle?: string;
   active: boolean;
   createdAt: number;
@@ -58,6 +190,7 @@ export interface AppUser {
 export interface UserInvite {
   id: string;
   tenantId: string;
+  tenantIds?: string[];
   tenantName: string;
   inviteMethod: 'google' | 'phone';
   email?: string;
@@ -65,6 +198,7 @@ export interface UserInvite {
   fullName: string;
   role: UserRole;
   linkedResidentIds: string[];
+  permissions?: Partial<ModulePermissionsMap>;
   jobTitle?: string;
   status: 'pending' | 'claimed';
   claimedBy?: string;
@@ -110,6 +244,8 @@ export interface Resident {
   insuranceInfo?: string;
   emergencyContacts: EmergencyContact[];
   familyUserIds: string[];
+  familyAccessEmails?: string[];
+  familyAccessPhones?: string[];
   monthlyFee: number;
   avatarColor: string;
   createdAt: number;

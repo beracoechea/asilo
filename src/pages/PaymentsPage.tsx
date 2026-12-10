@@ -15,10 +15,10 @@ import {
 } from '../utils/format';
 
 export function PaymentsPage() {
-  const { activeTenant, activeTenantId, profile, residents, selectedResident } = useApp();
+  const { activeTenant, activeTenantId, profile, residents, selectedResident, canEdit } = useApp();
 
-  const isAdmin = profile?.role === 'admin';
   const isFamily = profile?.role === 'family';
+  const isAdmin = !isFamily && canEdit('payments');
   const targetResId = isFamily ? selectedResident?.id || residents[0]?.id || null : null;
 
   const [payments, setPayments] = useState<PaymentRecord[]>([]);

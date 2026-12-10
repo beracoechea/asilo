@@ -18,22 +18,27 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
-import type {
-  Tenant,
-  TenantSettings,
-  AppUser,
-  UserInvite,
-  UserRole,
-  Resident,
-  VitalRecord,
-  Medication,
-  MedicationLog,
-  DailyNote,
-  ShiftHandoff,
-  Appointment,
-  AppNotification,
-  PaymentRecord,
+import {
+  buildRoleDefaultPermissions,
+  type AppModuleKey,
+  type ModulePermissionsMap,
+  type Tenant,
+  type TenantSettings,
+  type AppUser,
+  type UserInvite,
+  type UserRole,
+  type Resident,
+  type VitalRecord,
+  type Medication,
+  type MedicationLog,
+  type DailyNote,
+  type ShiftHandoff,
+  type Appointment,
+  type AppNotification,
+  type PaymentRecord,
 } from '../types';
+
+export const SUPER_ADMIN_EMAIL = 'jofraber203@gmail.com';
 
 export const DEFAULT_TENANT_SETTINGS: TenantSettings = {
   currency: 'MXN',
@@ -51,42 +56,9 @@ export const DEFAULT_TENANT_SETTINGS: TenantSettings = {
   },
 };
 
-const CACHED_TENANTS_KEY = 'asilocare_known_tenants_v1';
-
-export interface KnownTenantOption {
-  id: string;
-  name: string;
-  code: string;
-}
-
-export function getKnownTenantsCache(): KnownTenantOption[] {
-  try {
-    const raw = localStorage.getItem(CACHED_TENANTS_KEY);
-    if (!raw) return [];
-    return JSON.parse(raw) as KnownTenantOption[];
-  } catch {
-    return [];
-  }
-}
-
-export function saveKnownTenantsCache(tenants: Tenant[]) {
-  try {
-    const existing = getKnownTenantsCache();
-    const map = new Map<string, KnownTenantOption>();
-    existing.forEach((t) => map.set(t.id, t));
-    tenants.forEach((t) => map.set(t.id, { id: t.id, name: t.name, code: t.code }));
-    localStorage.setItem(CACHED_TENANTS_KEY, JSON.stringify(Array.from(map.values())));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-// =========================================================
-// Usuarios y Residencias (Multi-tenant)
-// =========================================================
-
 export function normalizePhoneE164(countryCode: string, rawPhone: string): string {
   const trimmed = rawPhone.trim();
+  if (!trimmed) return '';
   if (trimmed.startsWith('+')) {
     return `+${trimmed.slice(1).replace(/\D/g, '')}`;
   }
@@ -94,13 +66,53 @@ export function normalizePhoneE164(countryCode: string, rawPhone: string): strin
     ? `+${countryCode.slice(1).replace(/\D/g, '')}`
     : `+${countryCode.replace(/\D/g, '')}`;
   const digits = trimmed.replace(/\D/g, '');
-  return `${cleanPrefix}${digits}`;
+  return digits ? `${cleanPrefix}${digits}` : '';
 }
+
+export function getEffectivePermissions(user: AppUser | null): ModulePermissionsMap {
+  if (!user) {
+    return buildRoleDefaultPermissions('family');
+  }
+  if (user.email?.toLowerCase() === SUPER_ADMIN_EMAIL) {
+    return buildRoleDefaultPermissions('admin');
+  }
+  const base = buildRoleDefaultPermissions(user.role);
+  if (!user.permissions) return base;
+
+  const merged = { ...base };
+  (Object.keys(base) as AppModuleKey[]).forEach((mod) => {
+    const custom = user.permissions?.[mod];
+    if (custom) {
+      merged[mod] = {
+        view: Boolean(custom.view || custom.edit),
+        edit: Boolean(custom.edit),
+      };
+    }
+  });
+  return merged;
+}
+
+// =========================================================
+// Usuarios, Super Admin y Permisos Granulares
+// =========================================================
 
 export async function getUserProfile(uid: string): Promise<AppUser | null> {
   const snap = await getDoc(doc(db, 'users', uid));
   if (!snap.exists()) return null;
   return { uid: snap.id, ...(snap.data() as Omit<AppUser, 'uid'>) };
+}
+
+export function subscribeUserProfile(
+  uid: string,
+  cb: (user: AppUser | null) => void
+): Unsubscribe {
+  return onSnapshot(doc(db, 'users', uid), (snap) => {
+    if (!snap.exists()) {
+      cb(null);
+      return;
+    }
+    cb({ uid: snap.id, ...(snap.data() as Omit<AppUser, 'uid'>) });
+  });
 }
 
 export async function resolveOrClaimUserProfile(fbUser: {
@@ -109,12 +121,88 @@ export async function resolveOrClaimUserProfile(fbUser: {
   phoneNumber?: string | null;
   displayName?: string | null;
 }): Promise<AppUser | null> {
-  const existing = await getUserProfile(fbUser.uid);
-  if (existing) return existing;
+  const cleanEmail = fbUser.email?.trim().toLowerCase() || '';
 
+  // 1. Cuenta maestra administrativa jofraber203@gmail.com: siempre Admin con acceso a todas las residencias
+  if (cleanEmail === SUPER_ADMIN_EMAIL) {
+    const now = Date.now();
+    const tenantsSnap = await getDocs(collection(db, 'tenants'));
+    let allTenantIds = tenantsSnap.docs.map((d) => d.id);
+
+    const existing = await getUserProfile(fbUser.uid);
+
+    if (allTenantIds.length === 0) {
+      const defaultTenantId = 'residencia-principal';
+      const defaultTenant: Tenant = {
+        id: defaultTenantId,
+        name: 'Residencia Principal AsiloCare',
+        code: 'PRINCIPAL',
+        address: 'Av. de la Paz 240, Col. Jardines',
+        phone: '+52 55 4123 8890',
+        email: cleanEmail,
+        capacity: 32,
+        subscriptionStatus: 'active',
+        ownerUid: fbUser.uid,
+        settings: DEFAULT_TENANT_SETTINGS,
+        createdAt: now,
+        updatedAt: now,
+      };
+      allTenantIds = [defaultTenantId];
+
+      const adminUser: AppUser = {
+        uid: fbUser.uid,
+        email: cleanEmail,
+        fullName: existing?.fullName || fbUser.displayName || 'Dirección General',
+        phone: fbUser.phoneNumber || existing?.phone || '',
+        authProvider: 'google',
+        role: 'admin',
+        tenantIds: allTenantIds,
+        linkedResidentIds: [],
+        permissions: buildRoleDefaultPermissions('admin'),
+        jobTitle: 'Administrador General',
+        active: true,
+        createdAt: existing?.createdAt || now,
+        updatedAt: now,
+      };
+
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'tenants', defaultTenantId), defaultTenant);
+      batch.set(doc(db, 'users', fbUser.uid), adminUser, { merge: true });
+      await batch.commit();
+      await seedSampleClinicalData(defaultTenantId, adminUser);
+      return adminUser;
+    }
+
+    const syncedAdmin: AppUser = {
+      uid: fbUser.uid,
+      email: cleanEmail,
+      fullName: existing?.fullName || fbUser.displayName || 'Dirección General',
+      phone: fbUser.phoneNumber || existing?.phone || '',
+      authProvider: 'google',
+      role: 'admin',
+      tenantIds: Array.from(new Set([...(existing?.tenantIds || []), ...allTenantIds])),
+      linkedResidentIds: existing?.linkedResidentIds || [],
+      permissions: buildRoleDefaultPermissions('admin'),
+      jobTitle: existing?.jobTitle || 'Administrador General',
+      active: true,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+
+    await setDoc(doc(db, 'users', fbUser.uid), syncedAdmin, { merge: true });
+    return syncedAdmin;
+  }
+
+  // 2. Perfil ya existente en users/{uid}
+  const existing = await getUserProfile(fbUser.uid);
+  if (existing) {
+    return existing;
+  }
+
+  // 3. Reclamar invitación pendiente por Correo Google o Teléfono Móvil (creada en Gestión de Usuarios o en Ficha de Residente)
   const candidateInviteIds: string[] = [];
-  if (fbUser.email) {
-    candidateInviteIds.push(`email_${fbUser.email.trim().toLowerCase()}`);
+  if (cleanEmail) {
+    candidateInviteIds.push(`email_${cleanEmail}`);
   }
   if (fbUser.phoneNumber) {
     candidateInviteIds.push(`phone_${fbUser.phoneNumber.trim()}`);
@@ -128,16 +216,20 @@ export async function resolveOrClaimUserProfile(fbUser: {
       if (inv.status !== 'pending') continue;
 
       const now = Date.now();
+      const resolvedTenantIds =
+        inv.tenantIds && inv.tenantIds.length > 0 ? inv.tenantIds : [inv.tenantId];
+
       const newUser: AppUser = {
         uid: fbUser.uid,
-        email: (fbUser.email || inv.email || '').toLowerCase(),
+        email: cleanEmail || (inv.email || '').toLowerCase(),
         fullName: inv.fullName || fbUser.displayName || 'Usuario AsiloCare',
         phone: fbUser.phoneNumber || inv.phone || '',
         authProvider: fbUser.phoneNumber ? 'phone' : 'google',
         claimedInviteId: inv.id,
         role: inv.role,
-        tenantIds: [inv.tenantId],
+        tenantIds: resolvedTenantIds,
         linkedResidentIds: inv.role === 'family' ? inv.linkedResidentIds || [] : [],
+        permissions: inv.permissions || buildRoleDefaultPermissions(inv.role),
         jobTitle: inv.jobTitle || '',
         active: true,
         createdAt: now,
@@ -153,14 +245,26 @@ export async function resolveOrClaimUserProfile(fbUser: {
       await batch.commit();
       return newUser;
     } catch {
-      // Continuar probando siguiente identificador si aplica
+      // Continuar probando siguiente identificador
     }
   }
 
   return null;
 }
 
-export async function getTenantsForUser(tenantIds: string[]): Promise<Tenant[]> {
+// =========================================================
+// Residencias del Asilo (Multi-residencia interna)
+// =========================================================
+
+export async function getTenantsForUser(user: AppUser): Promise<Tenant[]> {
+  if (user.email?.toLowerCase() === SUPER_ADMIN_EMAIL) {
+    const snap = await getDocs(collection(db, 'tenants'));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<Tenant, 'id'>) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  const tenantIds = user.tenantIds || [];
   if (!tenantIds.length) return [];
   const results = await Promise.all(
     tenantIds.map(async (tid) => {
@@ -170,14 +274,12 @@ export async function getTenantsForUser(tenantIds: string[]): Promise<Tenant[]> 
           return { id: snap.id, ...(snap.data() as Omit<Tenant, 'id'>) };
         }
       } catch {
-        // Ignore inaccessible tenant
+        // Ignorar residencia sin acceso
       }
       return null;
     })
   );
-  const valid = results.filter((t): t is Tenant => t !== null);
-  saveKnownTenantsCache(valid);
-  return valid;
+  return results.filter((t): t is Tenant => t !== null);
 }
 
 export function subscribeTenant(tenantId: string, cb: (tenant: Tenant | null) => void): Unsubscribe {
@@ -186,9 +288,7 @@ export function subscribeTenant(tenantId: string, cb: (tenant: Tenant | null) =>
       cb(null);
       return;
     }
-    const tenant = { id: snap.id, ...(snap.data() as Omit<Tenant, 'id'>) };
-    saveKnownTenantsCache([tenant]);
-    cb(tenant);
+    cb({ id: snap.id, ...(snap.data() as Omit<Tenant, 'id'>) });
   });
 }
 
@@ -212,7 +312,7 @@ export async function createAdditionalTenantForAdmin(
     .replace(/[^a-z0-9-]/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '');
-  const tenantId = `${slug || 'sede'}-${Math.random().toString(36).slice(2, 6)}`;
+  const tenantId = `${slug || 'residencia'}-${Math.random().toString(36).slice(2, 6)}`;
 
   const tenant: Tenant = {
     id: tenantId,
@@ -238,8 +338,23 @@ export async function createAdditionalTenantForAdmin(
   return tenant;
 }
 
-export function subscribeTenantUsers(tenantId: string, cb: (users: AppUser[]) => void): Unsubscribe {
-  const q = query(collection(db, 'users'), where('tenantIds', 'array-contains', tenantId));
+// =========================================================
+// Gestión Independiente de Usuarios, Residencias y Permisos
+// =========================================================
+
+export function subscribeOrganizationUsers(
+  accessibleTenantIds: string[],
+  cb: (users: AppUser[]) => void
+): Unsubscribe {
+  if (!accessibleTenantIds.length) {
+    cb([]);
+    return () => {};
+  }
+  const q =
+    accessibleTenantIds.length <= 10
+      ? query(collection(db, 'users'), where('tenantIds', 'array-contains-any', accessibleTenantIds))
+      : collection(db, 'users');
+
   return onSnapshot(q, (snap) => {
     const list = snap.docs
       .map((d) => ({ uid: d.id, ...(d.data() as Omit<AppUser, 'uid'>) }))
@@ -248,15 +363,24 @@ export function subscribeTenantUsers(tenantId: string, cb: (users: AppUser[]) =>
   });
 }
 
-export function subscribeTenantInvites(
-  tenantId: string,
+export function subscribeOrganizationInvites(
+  accessibleTenantIds: string[],
   cb: (invites: UserInvite[]) => void
 ): Unsubscribe {
-  const q = query(collection(db, 'userInvites'), where('tenantId', '==', tenantId));
+  if (!accessibleTenantIds.length) {
+    cb([]);
+    return () => {};
+  }
+  const q = query(collection(db, 'userInvites'));
   return onSnapshot(q, (snap) => {
+    const allowedSet = new Set(accessibleTenantIds);
     const list = snap.docs
       .map((d) => ({ id: d.id, ...(d.data() as Omit<UserInvite, 'id'>) }))
-      .filter((inv) => inv.status === 'pending')
+      .filter(
+        (inv) =>
+          inv.status === 'pending' &&
+          (allowedSet.has(inv.tenantId) || (inv.tenantIds || []).some((tid) => allowedSet.has(tid)))
+      )
       .sort((a, b) => b.createdAt - a.createdAt);
     cb(list);
   });
@@ -268,8 +392,9 @@ export async function createUserInviteInTenant(params: {
   phone?: string;
   fullName: string;
   role: UserRole;
-  tenantId: string;
-  tenantName: string;
+  tenantIds: string[];
+  primaryTenantName: string;
+  permissions: ModulePermissionsMap;
   linkedResidentIds?: string[];
   jobTitle?: string;
   authorUid: string;
@@ -277,6 +402,10 @@ export async function createUserInviteInTenant(params: {
   const now = Date.now();
   const cleanEmail = params.email?.trim().toLowerCase() || '';
   const cleanPhone = params.phone?.trim() || '';
+
+  if (!params.tenantIds.length) {
+    throw new Error('Selecciona al menos una residencia para este usuario.');
+  }
 
   const inviteId =
     params.inviteMethod === 'google' ? `email_${cleanEmail}` : `phone_${cleanPhone}`;
@@ -288,73 +417,79 @@ export async function createUserInviteInTenant(params: {
     throw new Error('Ingresa un número de teléfono móvil válido con lada internacional.');
   }
 
+  // Verificar si ya existe un usuario activo con ese correo o teléfono para actualizarlo directamente
+  const usersRef = collection(db, 'users');
+  const existingUserSnap =
+    params.inviteMethod === 'google'
+      ? await getDocs(query(usersRef, where('email', '==', cleanEmail), limit(1)))
+      : await getDocs(query(usersRef, where('phone', '==', cleanPhone), limit(1)));
+
+  if (!existingUserSnap.empty) {
+    const existingDoc = existingUserSnap.docs[0];
+    await updateDoc(existingDoc.ref, {
+      fullName: params.fullName.trim(),
+      role: params.role,
+      tenantIds: params.tenantIds,
+      permissions: params.permissions,
+      linkedResidentIds: params.role === 'family' ? params.linkedResidentIds || [] : [],
+      jobTitle: params.jobTitle?.trim() || '',
+      active: true,
+      updatedAt: now,
+    });
+  }
+
   const linkedIds = params.role === 'family' ? params.linkedResidentIds || [] : [];
   const payload: Omit<UserInvite, 'id'> = {
-    tenantId: params.tenantId,
-    tenantName: params.tenantName,
+    tenantId: params.tenantIds[0],
+    tenantIds: params.tenantIds,
+    tenantName: params.primaryTenantName,
     inviteMethod: params.inviteMethod,
     email: cleanEmail,
     phone: cleanPhone,
     fullName: params.fullName.trim(),
     role: params.role,
     linkedResidentIds: linkedIds,
+    permissions: params.permissions,
     jobTitle: params.jobTitle?.trim() || '',
-    status: 'pending',
+    status: existingUserSnap.empty ? 'pending' : 'claimed',
     createdBy: params.authorUid,
     createdAt: now,
   };
 
-  await setDoc(doc(db, 'userInvites', inviteId), payload);
+  await setDoc(doc(db, 'userInvites', inviteId), payload, { merge: true });
   return { id: inviteId, ...payload };
+}
+
+export async function updateUserAccessAndPermissions(params: {
+  targetUser: AppUser;
+  role: UserRole;
+  tenantIds: string[];
+  permissions: ModulePermissionsMap;
+  linkedResidentIds: string[];
+  active: boolean;
+  jobTitle?: string;
+}) {
+  if (!params.tenantIds.length) {
+    throw new Error('El usuario debe conservar acceso al menos a una residencia.');
+  }
+  const now = Date.now();
+  await updateDoc(doc(db, 'users', params.targetUser.uid), {
+    role: params.role,
+    tenantIds: params.tenantIds,
+    permissions: params.permissions,
+    linkedResidentIds: params.role === 'family' ? params.linkedResidentIds : [],
+    active: params.active,
+    jobTitle: params.jobTitle ?? params.targetUser.jobTitle ?? '',
+    updatedAt: now,
+  });
 }
 
 export async function deleteUserInvite(inviteId: string) {
   await deleteDoc(doc(db, 'userInvites', inviteId));
 }
 
-export async function updateUserAccess(params: {
-  targetUser: AppUser;
-  tenantId: string;
-  role: UserRole;
-  linkedResidentIds: string[];
-  active: boolean;
-  jobTitle?: string;
-}) {
-  const now = Date.now();
-  const prevLinked = new Set(params.targetUser.linkedResidentIds || []);
-  const nextLinked = new Set(params.role === 'family' ? params.linkedResidentIds : []);
-
-  const batch = writeBatch(db);
-  batch.update(doc(db, 'users', params.targetUser.uid), {
-    role: params.role,
-    linkedResidentIds: Array.from(nextLinked),
-    active: params.active,
-    jobTitle: params.jobTitle ?? params.targetUser.jobTitle ?? '',
-    updatedAt: now,
-  });
-
-  for (const resId of nextLinked) {
-    if (!prevLinked.has(resId)) {
-      batch.update(doc(db, 'tenants', params.tenantId, 'residents', resId), {
-        familyUserIds: arrayUnion(params.targetUser.uid),
-        updatedAt: now,
-      });
-    }
-  }
-  for (const resId of prevLinked) {
-    if (!nextLinked.has(resId)) {
-      batch.update(doc(db, 'tenants', params.tenantId, 'residents', resId), {
-        familyUserIds: arrayRemove(params.targetUser.uid),
-        updatedAt: now,
-      });
-    }
-  }
-
-  await batch.commit();
-}
-
 // =========================================================
-// Residentes / Adultos Mayores
+// Adultos Mayores y Vinculación Directa de Correos/Teléfonos Familiares
 // =========================================================
 
 export function subscribeResidents(
@@ -362,36 +497,44 @@ export function subscribeResidents(
   user: AppUser,
   cb: (residents: Resident[]) => void
 ): Unsubscribe {
-  const colRef = collection(db, 'tenants', tenantId, 'residents');
-
   if (user.role === 'family') {
     const linkedIds = user.linkedResidentIds || [];
+    const userTenants = user.tenantIds?.length ? user.tenantIds : [tenantId];
     if (linkedIds.length === 0) {
       cb([]);
       return () => {};
     }
-    // Escucha individual estricta solo a documentos autorizados en linkedResidentIds
+
+    // Buscar los adultos mayores vinculados en cualquiera de las residencias asignadas al familiar
     const map = new Map<string, Resident>();
-    const unsubs = linkedIds.map((resId) =>
-      onSnapshot(
-        doc(db, 'tenants', tenantId, 'residents', resId),
-        (snap) => {
-          if (snap.exists()) {
-            map.set(snap.id, { id: snap.id, ...(snap.data() as Omit<Resident, 'id'>) });
-          } else {
-            map.delete(resId);
-          }
-          cb(Array.from(map.values()).sort((a, b) => a.fullName.localeCompare(b.fullName)));
-        },
-        () => {
-          map.delete(resId);
-          cb(Array.from(map.values()));
-        }
-      )
-    );
+    const unsubs: Unsubscribe[] = [];
+
+    for (const tid of userTenants) {
+      for (const resId of linkedIds) {
+        const key = `${tid}_${resId}`;
+        unsubs.push(
+          onSnapshot(
+            doc(db, 'tenants', tid, 'residents', resId),
+            (snap) => {
+              if (snap.exists()) {
+                map.set(key, { id: snap.id, ...(snap.data() as Omit<Resident, 'id'>) });
+              } else {
+                map.delete(key);
+              }
+              cb(Array.from(map.values()).sort((a, b) => a.fullName.localeCompare(b.fullName)));
+            },
+            () => {
+              map.delete(key);
+              cb(Array.from(map.values()));
+            }
+          )
+        );
+      }
+    }
     return () => unsubs.forEach((u) => u());
   }
 
+  const colRef = collection(db, 'tenants', tenantId, 'residents');
   return onSnapshot(colRef, (snap) => {
     const list = snap.docs
       .map((d) => ({ id: d.id, ...(d.data() as Omit<Resident, 'id'>) }))
@@ -400,27 +543,226 @@ export function subscribeResidents(
   });
 }
 
-export async function saveResident(
-  tenantId: string,
-  data: Omit<Resident, 'id' | 'tenantId' | 'createdAt' | 'updatedAt'>,
-  residentId?: string
-): Promise<string> {
+async function syncFamilyIdentityForResident(params: {
+  mode: 'add' | 'remove';
+  inviteMethod: 'google' | 'phone';
+  identifier: string;
+  tenantId: string;
+  tenantName: string;
+  residentId: string;
+  residentName: string;
+  authorUid: string;
+}) {
+  const cleanId =
+    params.inviteMethod === 'google'
+      ? params.identifier.trim().toLowerCase()
+      : params.identifier.trim();
+  if (!cleanId) return;
+
+  const inviteDocId =
+    params.inviteMethod === 'google' ? `email_${cleanId}` : `phone_${cleanId}`;
   const now = Date.now();
-  if (residentId) {
-    await updateDoc(doc(db, 'tenants', tenantId, 'residents', residentId), {
-      ...data,
-      tenantId,
+
+  // 1. Si ya existe un usuario autenticado con ese correo o teléfono y es rol family, actualizar en vivo
+  const usersRef = collection(db, 'users');
+  const existingUsers =
+    params.inviteMethod === 'google'
+      ? await getDocs(query(usersRef, where('email', '==', cleanId), limit(1)))
+      : await getDocs(query(usersRef, where('phone', '==', cleanId), limit(1)));
+
+  if (!existingUsers.empty) {
+    const userSnap = existingUsers.docs[0];
+    const uData = userSnap.data() as Omit<AppUser, 'uid'>;
+    if (uData.role === 'family') {
+      if (params.mode === 'add') {
+        await updateDoc(userSnap.ref, {
+          tenantIds: arrayUnion(params.tenantId),
+          linkedResidentIds: arrayUnion(params.residentId),
+          updatedAt: now,
+        });
+      } else {
+        await updateDoc(userSnap.ref, {
+          linkedResidentIds: arrayRemove(params.residentId),
+          updatedAt: now,
+        });
+      }
+      return;
+    }
+    // Si el correo/celular pertenece a un admin o staff existente, no sobreescribir su rol operativo
+    return;
+  }
+
+  // 2. Gestionar invitación automática en userInvites para cuando el familiar inicie sesión
+  const invRef = doc(db, 'userInvites', inviteDocId);
+  const invSnap = await getDoc(invRef);
+
+  if (params.mode === 'add') {
+    if (invSnap.exists()) {
+      const prev = invSnap.data() as Omit<UserInvite, 'id'>;
+      if (prev.role === 'family') {
+        const mergedTenants = Array.from(
+          new Set([...(prev.tenantIds || [prev.tenantId]), params.tenantId])
+        );
+        const mergedResidents = Array.from(
+          new Set([...(prev.linkedResidentIds || []), params.residentId])
+        );
+        await updateDoc(invRef, {
+          tenantIds: mergedTenants,
+          linkedResidentIds: mergedResidents,
+          status: 'pending',
+        });
+      }
+    } else {
+      const newInvite: Omit<UserInvite, 'id'> = {
+        tenantId: params.tenantId,
+        tenantIds: [params.tenantId],
+        tenantName: params.tenantName,
+        inviteMethod: params.inviteMethod,
+        email: params.inviteMethod === 'google' ? cleanId : '',
+        phone: params.inviteMethod === 'phone' ? cleanId : '',
+        fullName: `Familiar de ${params.residentName}`,
+        role: 'family',
+        linkedResidentIds: [params.residentId],
+        permissions: buildRoleDefaultPermissions('family'),
+        jobTitle: 'Familiar Autorizado',
+        status: 'pending',
+        createdBy: params.authorUid,
+        createdAt: now,
+      };
+      await setDoc(invRef, newInvite);
+    }
+  } else if (invSnap.exists()) {
+    const prev = invSnap.data() as Omit<UserInvite, 'id'>;
+    if (prev.role === 'family') {
+      const remaining = (prev.linkedResidentIds || []).filter((id) => id !== params.residentId);
+      if (remaining.length === 0) {
+        await deleteDoc(invRef);
+      } else {
+        await updateDoc(invRef, { linkedResidentIds: remaining });
+      }
+    }
+  }
+}
+
+export async function saveResident(params: {
+  tenantId: string;
+  tenantName: string;
+  data: Omit<Resident, 'id' | 'tenantId' | 'createdAt' | 'updatedAt'>;
+  authorUid: string;
+  existingResident?: Resident;
+}): Promise<string> {
+  const now = Date.now();
+  const cleanEmails = Array.from(
+    new Set((params.data.familyAccessEmails || []).map((e) => e.trim().toLowerCase()).filter(Boolean))
+  );
+  const cleanPhones = Array.from(
+    new Set((params.data.familyAccessPhones || []).map((p) => p.trim()).filter(Boolean))
+  );
+
+  let residentId = params.existingResident?.id;
+
+  // Si se cambió de residencia al editar un residente, mover su ficha a la nueva residencia
+  if (params.existingResident && params.existingResident.tenantId !== params.tenantId) {
+    const newRef = doc(
+      db,
+      'tenants',
+      params.tenantId,
+      'residents',
+      params.existingResident.id
+    );
+    await setDoc(newRef, {
+      ...params.data,
+      familyAccessEmails: cleanEmails,
+      familyAccessPhones: cleanPhones,
+      tenantId: params.tenantId,
+      createdAt: params.existingResident.createdAt,
       updatedAt: now,
     });
-    return residentId;
+    await deleteDoc(
+      doc(db, 'tenants', params.existingResident.tenantId, 'residents', params.existingResident.id)
+    );
+    residentId = params.existingResident.id;
+  } else if (residentId) {
+    await updateDoc(doc(db, 'tenants', params.tenantId, 'residents', residentId), {
+      ...params.data,
+      familyAccessEmails: cleanEmails,
+      familyAccessPhones: cleanPhones,
+      tenantId: params.tenantId,
+      updatedAt: now,
+    });
+  } else {
+    const docRef = await addDoc(collection(db, 'tenants', params.tenantId, 'residents'), {
+      ...params.data,
+      familyAccessEmails: cleanEmails,
+      familyAccessPhones: cleanPhones,
+      tenantId: params.tenantId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    residentId = docRef.id;
   }
-  const docRef = await addDoc(collection(db, 'tenants', tenantId, 'residents'), {
-    ...data,
-    tenantId,
-    createdAt: now,
-    updatedAt: now,
-  });
-  return docRef.id;
+
+  // Sincronizar accesos de correos y teléfonos al apartado del paciente
+  const prevEmails = new Set(params.existingResident?.familyAccessEmails || []);
+  const prevPhones = new Set(params.existingResident?.familyAccessPhones || []);
+  const nextEmails = new Set(cleanEmails);
+  const nextPhones = new Set(cleanPhones);
+
+  for (const email of nextEmails) {
+    await syncFamilyIdentityForResident({
+      mode: 'add',
+      inviteMethod: 'google',
+      identifier: email,
+      tenantId: params.tenantId,
+      tenantName: params.tenantName,
+      residentId,
+      residentName: params.data.fullName,
+      authorUid: params.authorUid,
+    });
+  }
+  for (const email of prevEmails) {
+    if (!nextEmails.has(email)) {
+      await syncFamilyIdentityForResident({
+        mode: 'remove',
+        inviteMethod: 'google',
+        identifier: email,
+        tenantId: params.tenantId,
+        tenantName: params.tenantName,
+        residentId,
+        residentName: params.data.fullName,
+        authorUid: params.authorUid,
+      });
+    }
+  }
+
+  for (const phone of nextPhones) {
+    await syncFamilyIdentityForResident({
+      mode: 'add',
+      inviteMethod: 'phone',
+      identifier: phone,
+      tenantId: params.tenantId,
+      tenantName: params.tenantName,
+      residentId,
+      residentName: params.data.fullName,
+      authorUid: params.authorUid,
+    });
+  }
+  for (const phone of prevPhones) {
+    if (!nextPhones.has(phone)) {
+      await syncFamilyIdentityForResident({
+        mode: 'remove',
+        inviteMethod: 'phone',
+        identifier: phone,
+        tenantId: params.tenantId,
+        tenantName: params.tenantName,
+        residentId,
+        residentName: params.data.fullName,
+        authorUid: params.authorUid,
+      });
+    }
+  }
+
+  return residentId;
 }
 
 // =========================================================
@@ -521,7 +863,6 @@ export async function recordVitalSigns(params: {
   await addDoc(collection(db, 'tenants', params.tenantId, 'vitals'), payload);
 
   if (evalResult.isOutOfRange) {
-    // Alerta interna automática para enfermería y dirección
     await createNotification({
       tenantId: params.tenantId,
       residentId: params.resident.id,
@@ -652,7 +993,6 @@ export async function logMedicationAdministration(params: {
 
   await batch.commit();
 
-  // Notificar resurtido si el inventario cae al umbral o menos
   if (
     params.status === 'administered' &&
     nextStock <= params.medication.reorderThreshold &&
@@ -671,20 +1011,18 @@ export async function logMedicationAdministration(params: {
       author: params.author,
     });
 
-    if (params.residentFamilyIds && params.residentFamilyIds.length > 0) {
-      await createNotification({
-        tenantId: params.tenantId,
-        residentId: params.medication.residentId,
-        residentName: params.medication.residentName,
-        targetAudience: 'linked_family',
-        targetUserIds: params.residentFamilyIds,
-        type: 'medication',
-        severity: 'info',
-        title: `Resurtido próximo de medicamento`,
-        body: `${params.medication.name} (${params.medication.dosage}) para ${params.medication.residentName} cuenta con ${nextStock} ${params.medication.unit} disponibles.`,
-        author: params.author,
-      });
-    }
+    await createNotification({
+      tenantId: params.tenantId,
+      residentId: params.medication.residentId,
+      residentName: params.medication.residentName,
+      targetAudience: 'linked_family',
+      targetUserIds: params.residentFamilyIds || [],
+      type: 'medication',
+      severity: 'info',
+      title: `Resurtido próximo de medicamento`,
+      body: `${params.medication.name} (${params.medication.dosage}) para ${params.medication.residentName} cuenta con ${nextStock} ${params.medication.unit} disponibles.`,
+      author: params.author,
+    });
   }
 }
 
@@ -913,7 +1251,6 @@ export function subscribeNotifications(
     });
   }
 
-  // Admin recibe todas las notificaciones de la sede; staff las de staff_and_admin
   const q =
     user.role === 'admin'
       ? query(colRef, orderBy('createdAt', 'desc'), limit(100))
@@ -1081,12 +1418,12 @@ export async function bootstrapInitialAdminAndTenant(params: {
     .replace(/[^a-z0-9-]/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '');
-  const tenantId = `${cleanCode || 'casa-olivos'}-${Math.random().toString(36).slice(2, 6)}`;
+  const tenantId = `${cleanCode || 'residencia'}-${Math.random().toString(36).slice(2, 6)}`;
 
   const tenant: Tenant = {
     id: tenantId,
     name: params.residenceName.trim(),
-    code: (cleanCode || 'OLIVOS').toUpperCase(),
+    code: (cleanCode || 'PRINCIPAL').toUpperCase(),
     address: params.address.trim() || 'Av. de la Paz 240, Col. Jardines',
     phone: params.phone.trim() || '+52 55 4123 8890',
     email: params.email.trim().toLowerCase(),
@@ -1107,13 +1444,13 @@ export async function bootstrapInitialAdminAndTenant(params: {
     role: 'admin',
     tenantIds: [tenantId],
     linkedResidentIds: [],
+    permissions: buildRoleDefaultPermissions('admin'),
     jobTitle: 'Dirección General',
     active: true,
     createdAt: now,
     updatedAt: now,
   };
 
-  // Batch atómico inicial que cumple isSafeInitialTenantBootstrap en firestore.rules
   const initBatch = writeBatch(db);
   initBatch.set(doc(db, 'tenants', tenantId), tenant);
   initBatch.set(doc(db, 'users', params.uid), user);
@@ -1123,7 +1460,6 @@ export async function bootstrapInitialAdminAndTenant(params: {
     await seedSampleClinicalData(tenantId, user);
   }
 
-  saveKnownTenantsCache([tenant]);
   return { user, tenant };
 }
 
@@ -1174,6 +1510,8 @@ export async function seedSampleClinicalData(tenantId: string, author: AppUser) 
           },
         ],
         familyUserIds: [],
+        familyAccessEmails: [],
+        familyAccessPhones: [],
         monthlyFee: 19500,
         avatarColor: '#58836B',
         createdAt: now - 90 * DAY,
@@ -1208,6 +1546,8 @@ export async function seedSampleClinicalData(tenantId: string, author: AppUser) 
           },
         ],
         familyUserIds: [],
+        familyAccessEmails: [],
+        familyAccessPhones: [],
         monthlyFee: 21000,
         avatarColor: '#7A6A53',
         createdAt: now - 120 * DAY,
@@ -1242,6 +1582,8 @@ export async function seedSampleClinicalData(tenantId: string, author: AppUser) 
           },
         ],
         familyUserIds: [],
+        familyAccessEmails: [],
+        familyAccessPhones: [],
         monthlyFee: 18500,
         avatarColor: '#9C6B56',
         createdAt: now - 60 * DAY,
@@ -1254,7 +1596,6 @@ export async function seedSampleClinicalData(tenantId: string, author: AppUser) 
     batch.set(r.ref, r.data);
   }
 
-  // Generar signos vitales históricos (hoy, 3 días, semana, mes y 6 meses) para gráficas comparativas
   const offsetsHours = [
     1, 6, 14, 22, 34, 48, 64, 96, 120, 148, 192, 260, 360, 480, 650, 900, 1400, 2100, 2900, 3800,
   ];
@@ -1286,7 +1627,6 @@ export async function seedSampleClinicalData(tenantId: string, author: AppUser) 
     } satisfies Omit<VitalRecord, 'id'>);
   });
 
-  // Vitales recientes para Don Roberto y Carmelita
   [res2Ref, res3Ref].forEach((ref, idx) => {
     const rData = residentsData[idx + 1].data;
     [2, 18, 42, 90, 180].forEach((hrs, j) => {
@@ -1312,7 +1652,6 @@ export async function seedSampleClinicalData(tenantId: string, author: AppUser) 
     });
   });
 
-  // Medicamentos e inventario
   const medsSeed: Array<Omit<Medication, 'id'>> = [
     {
       tenantId,
@@ -1371,7 +1710,6 @@ export async function seedSampleClinicalData(tenantId: string, author: AppUser) 
   ];
   medsSeed.forEach((m) => batch.set(doc(collection(db, 'tenants', tenantId, 'medications')), m));
 
-  // Notas diarias cálidas
   batch.set(doc(collection(db, 'tenants', tenantId, 'dailyNotes')), {
     tenantId,
     residentId: res1Ref.id,
@@ -1390,7 +1728,6 @@ export async function seedSampleClinicalData(tenantId: string, author: AppUser) 
     createdByName: author.fullName,
   } satisfies Omit<DailyNote, 'id'>);
 
-  // Entrega de turno inicial
   batch.set(doc(collection(db, 'tenants', tenantId, 'shiftHandoffs')), {
     tenantId,
     shiftOutgoing: 'morning',
@@ -1410,7 +1747,6 @@ export async function seedSampleClinicalData(tenantId: string, author: AppUser) 
     createdAt: now - 3600 * 1000,
   } satisfies Omit<ShiftHandoff, 'id'>);
 
-  // Citas y visitas próximas
   batch.set(doc(collection(db, 'tenants', tenantId, 'appointments')), {
     tenantId,
     residentId: res1Ref.id,
@@ -1443,7 +1779,6 @@ export async function seedSampleClinicalData(tenantId: string, author: AppUser) 
     createdAt: now,
   } satisfies Omit<Appointment, 'id'>);
 
-  // Pagos de muestra
   batch.set(doc(collection(db, 'tenants', tenantId, 'payments')), {
     tenantId,
     residentId: res1Ref.id,
@@ -1484,7 +1819,6 @@ export async function seedSampleClinicalData(tenantId: string, author: AppUser) 
     createdAt: now - 2 * DAY,
   } satisfies Omit<PaymentRecord, 'id'>);
 
-  // Notificación inicial de bienvenida/resurtido
   batch.set(doc(collection(db, 'tenants', tenantId, 'notifications')), {
     tenantId,
     residentId: res1Ref.id,

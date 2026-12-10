@@ -11,7 +11,8 @@ import type { Medication, MedicationLog } from '../types';
 import { formatDateTime } from '../utils/format';
 
 export function MedicationInventoryPage() {
-  const { activeTenantId, profile, residents } = useApp();
+  const { activeTenantId, profile, residents, canEdit } = useApp();
+  const canEditMeds = canEdit('medications');
 
   const [medications, setMedications] = useState<Medication[]>([]);
   const [logs, setLogs] = useState<MedicationLog[]>([]);
@@ -168,27 +169,29 @@ export function MedicationInventoryPage() {
                 )}
               </div>
 
-              <div className="flex items-center gap-2 pt-3 border-t border-cream-100">
-                <button
-                  type="button"
-                  onClick={() => handleQuickDose(med)}
-                  className="flex-1 min-h-[42px] rounded-xl bg-sage-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-sage-700 transition"
-                >
-                  <Check className="w-4 h-4" />
-                  Administrar 1 dosis
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRestockTarget(med);
-                    setAddedUnits('30');
-                  }}
-                  className="min-h-[42px] px-4 rounded-xl bg-cream-100 text-ink text-xs font-bold flex items-center gap-1.5 hover:bg-cream-200 transition"
-                >
-                  <PackagePlus className="w-4 h-4 text-sage-700" />
-                  Resurtir
-                </button>
-              </div>
+              {canEditMeds && (
+                <div className="flex items-center gap-2 pt-3 border-t border-cream-100">
+                  <button
+                    type="button"
+                    onClick={() => handleQuickDose(med)}
+                    className="flex-1 min-h-[42px] rounded-xl bg-sage-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-sage-700 transition"
+                  >
+                    <Check className="w-4 h-4" />
+                    Administrar 1 dosis
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRestockTarget(med);
+                      setAddedUnits('30');
+                    }}
+                    className="min-h-[42px] px-4 rounded-xl bg-cream-100 text-ink text-xs font-bold flex items-center gap-1.5 hover:bg-cream-200 transition"
+                  >
+                    <PackagePlus className="w-4 h-4 text-sage-700" />
+                    Resurtir
+                  </button>
+                </div>
+              )}
             </div>
           );
         })}

@@ -10,7 +10,8 @@ import type { ShiftHandoff, ShiftType } from '../types';
 import { SHIFT_LABELS, formatDateTime } from '../utils/format';
 
 export function ShiftHandoffPage() {
-  const { activeTenantId, profile, residents } = useApp();
+  const { activeTenantId, profile, residents, canEdit } = useApp();
+  const canEditHandoff = canEdit('handoff');
 
   const [handoffs, setHandoffs] = useState<ShiftHandoff[]>([]);
   const [showForm, setShowForm] = useState(false);
@@ -73,17 +74,19 @@ export function ShiftHandoffPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowForm(!showForm)}
-          className="btn-primary shrink-0"
-        >
-          <Plus className="w-5 h-5" />
-          Registrar Entrega de Turno
-        </button>
+        {canEditHandoff && (
+          <button
+            type="button"
+            onClick={() => setShowForm(!showForm)}
+            className="btn-primary shrink-0"
+          >
+            <Plus className="w-5 h-5" />
+            Registrar Entrega de Turno
+          </button>
+        )}
       </div>
 
-      {showForm && (
+      {showForm && canEditHandoff && (
         <form onSubmit={handleSubmit} className="card-warm p-6 space-y-4 border-2 border-sage-200">
           <h3 className="text-lg font-extrabold text-ink">Nueva Acta de Entrega de Guardia</h3>
 
@@ -223,7 +226,8 @@ export function ShiftHandoffPage() {
                       Recibido conforme
                     </span>
                   ) : (
-                    activeTenantId && (
+                    activeTenantId &&
+                    canEditHandoff && (
                       <button
                         type="button"
                         onClick={() => acknowledgeShiftHandoff(activeTenantId, h.id)}

@@ -16,7 +16,8 @@ import { MedicationInventoryPage } from './pages/MedicationInventoryPage';
 import { SchedulePage } from './pages/SchedulePage';
 import { PaymentsPage } from './pages/PaymentsPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
-import type { UserRole } from './types';
+import { UsersManagementPage } from './pages/UsersManagementPage';
+import type { AppModuleKey, UserRole } from './types';
 
 function LoadingScreen() {
   return (
@@ -25,19 +26,30 @@ function LoadingScreen() {
         <HeartHandshake className="w-8 h-8" />
       </div>
       <p className="text-base font-extrabold text-ink">Cargando AsiloCare...</p>
-      <p className="text-xs text-ink-muted mt-1">Sincronizando residencia y caché seguro</p>
+      <p className="text-xs text-ink-muted mt-1">Verificando permisos y caché seguro</p>
     </div>
   );
 }
 
 function ProtectedRoute({
   allowedRoles,
+  requiredModule,
+  allowFamilyPatient = false,
   children,
 }: {
   allowedRoles?: UserRole[];
+  requiredModule?: AppModuleKey;
+  allowFamilyPatient?: boolean;
   children: React.ReactNode;
 }) {
-  const { loadingAuth, firebaseUser, profile, needsBootstrap, getDefaultRouteForUser } = useApp();
+  const {
+    loadingAuth,
+    firebaseUser,
+    profile,
+    needsBootstrap,
+    canView,
+    getDefaultRouteForUser,
+  } = useApp();
 
   if (loadingAuth) {
     return <LoadingScreen />;
@@ -49,6 +61,13 @@ function ProtectedRoute({
 
   if (allowedRoles && !allowedRoles.includes(profile.role)) {
     return <Navigate to={getDefaultRouteForUser(profile)} replace />;
+  }
+
+  if (requiredModule) {
+    const allowedByFamily = allowFamilyPatient && profile.role === 'family';
+    if (!allowedByFamily && !canView(requiredModule)) {
+      return <Navigate to={getDefaultRouteForUser(profile)} replace />;
+    }
   }
 
   return <AppShell>{children}</AppShell>;
@@ -77,7 +96,7 @@ function AppRoutes() {
           }
         />
 
-        {/* Bloque 1: Selector y Seguimiento Familiar */}
+        {/* Apartado del Paciente / Familiar */}
         <Route
           path="/select-resident"
           element={
@@ -95,11 +114,29 @@ function AppRoutes() {
           }
         />
 
-        {/* Bloque 2: Operación Clínica y Estadísticas Comparativas */}
+        {/* Gestión Administrativa y Matriz de Usuarios */}
+        <Route
+          path="/admin"
+          element={
+            <ProtectedRoute requiredModule="admin">
+              <AdminDashboardPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/users"
+          element={
+            <ProtectedRoute requiredModule="users">
+              <UsersManagementPage />
+            </ProtectedRoute>
+          }
+        />
+
+        {/* Módulos Clínicos y Operativos (controlados por matriz Ver/Editar) */}
         <Route
           path="/residents"
           element={
-            <ProtectedRoute allowedRoles={['admin', 'staff']}>
+            <ProtectedRoute requiredModule="residents">
               <ResidentsDirectoryPage />
             </ProtectedRoute>
           }
@@ -107,7 +144,7 @@ function AppRoutes() {
         <Route
           path="/residents/:residentId"
           element={
-            <ProtectedRoute allowedRoles={['admin', 'staff', 'family']}>
+            <ProtectedRoute requiredModule="residents" allowFamilyPatient>
               <ResidentClinicalPage />
             </ProtectedRoute>
           }
@@ -115,7 +152,7 @@ function AppRoutes() {
         <Route
           path="/handoff"
           element={
-            <ProtectedRoute allowedRoles={['admin', 'staff']}>
+            <ProtectedRoute requiredModule="handoff">
               <ShiftHandoffPage />
             </ProtectedRoute>
           }
@@ -123,17 +160,15 @@ function AppRoutes() {
         <Route
           path="/stats"
           element={
-            <ProtectedRoute allowedRoles={['admin', 'staff', 'family']}>
+            <ProtectedRoute requiredModule="stats" allowFamilyPatient>
               <StatsComparisonPage />
             </ProtectedRoute>
           }
         />
-
-        {/* Bloque 3: Notificaciones, Botiquín, Agenda, Dirección y Pagos */}
         <Route
           path="/notifications"
           element={
-            <ProtectedRoute allowedRoles={['admin', 'staff', 'family']}>
+            <ProtectedRoute requiredModule="notifications" allowFamilyPatient>
               <NotificationsPage />
             </ProtectedRoute>
           }
@@ -141,7 +176,7 @@ function AppRoutes() {
         <Route
           path="/medications"
           element={
-            <ProtectedRoute allowedRoles={['admin', 'staff']}>
+            <ProtectedRoute requiredModule="medications">
               <MedicationInventoryPage />
             </ProtectedRoute>
           }
@@ -149,7 +184,7 @@ function AppRoutes() {
         <Route
           path="/schedule"
           element={
-            <ProtectedRoute allowedRoles={['admin', 'staff', 'family']}>
+            <ProtectedRoute requiredModule="schedule" allowFamilyPatient>
               <SchedulePage />
             </ProtectedRoute>
           }
@@ -157,16 +192,8 @@ function AppRoutes() {
         <Route
           path="/payments"
           element={
-            <ProtectedRoute allowedRoles={['admin', 'staff', 'family']}>
+            <ProtectedRoute requiredModule="payments" allowFamilyPatient>
               <PaymentsPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/admin"
-          element={
-            <ProtectedRoute allowedRoles={['admin']}>
-              <AdminDashboardPage />
             </ProtectedRoute>
           }
         />

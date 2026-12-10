@@ -5,15 +5,19 @@ import {
   AlertTriangle,
   ArrowLeft,
   Check,
+  Edit3,
   FileText,
   HeartPulse,
+  Mail,
   Phone,
   Pill,
   Plus,
   ShieldAlert,
+  Smartphone,
   TrendingUp,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { ResidentFormModal } from '../components/ResidentFormModal';
 import {
   addDailyNote,
   logMedicationAdministration,
@@ -51,12 +55,25 @@ type ClinicalTab = 'vitals' | 'medications' | 'notes' | 'profile';
 export function ResidentClinicalPage() {
   const { residentId } = useParams<{ residentId: string }>();
   const navigate = useNavigate();
-  const { activeTenant, activeTenantId, profile, residents } = useApp();
+  const { activeTenant, activeTenantId, profile, residents, canView, canEdit } = useApp();
 
   const resident = residents.find((r) => r.id === residentId) || null;
-  const canEdit = profile?.role === 'admin' || profile?.role === 'staff';
+  const isFamily = profile?.role === 'family';
+
+  const canViewVitals = isFamily || canView('vitals');
+  const canEditVitals = !isFamily && canEdit('vitals');
+
+  const canViewMeds = isFamily || canView('medications');
+  const canEditMeds = !isFamily && canEdit('medications');
+
+  const canViewNotes = isFamily || canView('notes');
+  const canEditNotes = !isFamily && canEdit('notes');
+
+  const canEditResidentProfile = !isFamily && canEdit('residents');
 
   const [tab, setTab] = useState<ClinicalTab>('vitals');
+  const [showEditResidentModal, setShowEditResidentModal] = useState(false);
+
   const [vitals, setVitals] = useState<VitalRecord[]>([]);
   const [medications, setMedications] = useState<Medication[]>([]);
   const [medLogs, setMedLogs] = useState<MedicationLog[]>([]);
@@ -101,19 +118,22 @@ export function ResidentClinicalPage() {
   const [savingNote, setSavingNote] = useState(false);
 
   useEffect(() => {
-    if (!activeTenantId || !residentId || !profile) return;
-    const isFam = profile.role === 'family';
-    const u1 = subscribeVitals(activeTenantId, residentId, setVitals);
-    const u2 = subscribeMedications(activeTenantId, residentId, setMedications);
-    const u3 = subscribeMedicationLogs(activeTenantId, residentId, setMedLogs);
-    const u4 = subscribeDailyNotes(activeTenantId, residentId, isFam, setNotes);
-    return () => {
-      u1();
-      u2();
-      u3();
-      u4();
-    };
-  }, [activeTenantId, residentId, profile]);
+    const targetTid = resident?.tenantId || activeTenantId;
+    if (!targetTid || !residentId || !profile) return;
+
+    const unsubs: Array<() => void> = [];
+    if (canViewVitals) {
+      unsubs.push(subscribeVitals(targetTid, residentId, setVitals));
+    }
+    if (canViewMeds) {
+      unsubs.push(subscribeMedications(targetTid, residentId, setMedications));
+      unsubs.push(subscribeMedicationLogs(targetTid, residentId, setMedLogs));
+    }
+    if (canViewNotes) {
+      unsubs.push(subscribeDailyNotes(targetTid, residentId, isFamily, setNotes));
+    }
+    return () => unsubs.forEach((u) => u());
+  }, [activeTenantId, resident?.tenantId, residentId, profile, isFamily, canViewVitals, canViewMeds, canViewNotes]);
 
   if (!resident) {
     return (
@@ -121,22 +141,24 @@ export function ResidentClinicalPage() {
         <p className="text-base font-bold text-ink">Residente no encontrado o sin permisos.</p>
         <button
           type="button"
-          onClick={() => navigate('/residents')}
+          onClick={() => navigate(isFamily ? '/family' : '/residents')}
           className="btn-secondary mt-4"
         >
-          Volver al directorio
+          Volver
         </button>
       </div>
     );
   }
 
+  const effectiveTenantId = resident.tenantId || activeTenantId || '';
+
   const handleSaveVital = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeTenantId || !profile) return;
+    if (!effectiveTenantId || !profile || !canEditVitals) return;
     setSavingVital(true);
     try {
       await recordVitalSigns({
-        tenantId: activeTenantId,
+        tenantId: effectiveTenantId,
         resident,
         systolic: Number(systolic),
         diastolic: Number(diastolic),
@@ -159,10 +181,10 @@ export function ResidentClinicalPage() {
 
   const handleSaveMedication = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeTenantId) return;
+    if (!effectiveTenantId || !canEditMeds) return;
     setSavingMed(true);
     try {
-      await saveMedication(activeTenantId, {
+      await saveMedication(effectiveTenantId, {
         residentId: resident.id,
         residentName: resident.fullName,
         name: medName.trim(),
@@ -194,9 +216,9 @@ export function ResidentClinicalPage() {
     med: Medication,
     status: MedicationLog['status'] = 'administered'
   ) => {
-    if (!activeTenantId || !profile) return;
+    if (!effectiveTenantId || !profile || !canEditMeds) return;
     await logMedicationAdministration({
-      tenantId: activeTenantId,
+      tenantId: effectiveTenantId,
       medication: med,
       scheduledTime: med.scheduleTimes[0] || 'Horario programado',
       status,
@@ -207,11 +229,11 @@ export function ResidentClinicalPage() {
 
   const handleSaveNote = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeTenantId || !profile) return;
+    if (!effectiveTenantId || !profile || !canEditNotes) return;
     setSavingNote(true);
     try {
       await addDailyNote({
-        tenantId: activeTenantId,
+        tenantId: effectiveTenantId,
         resident,
         shift,
         mood,
@@ -231,26 +253,36 @@ export function ResidentClinicalPage() {
     }
   };
 
+  const availableTabs = [
+    ...(canViewVitals ? [{ id: 'vitals' as const, label: 'Signos Vitales', icon: Activity }] : []),
+    ...(canViewMeds
+      ? [{ id: 'medications' as const, label: 'Medicamentos / Kardex', icon: Pill }]
+      : []),
+    ...(canViewNotes ? [{ id: 'notes' as const, label: 'Notas Diarias', icon: FileText }] : []),
+    { id: 'profile' as const, label: 'Ficha y Accesos Familiares', icon: ShieldAlert },
+  ];
+
   return (
     <div className="space-y-6">
-      {/* Navegación superior */}
       <div className="flex items-center justify-between gap-3">
         <button
           type="button"
-          onClick={() => navigate('/residents')}
+          onClick={() => navigate(isFamily ? '/family' : '/residents')}
           className="inline-flex items-center gap-2 text-sm font-bold text-ink-muted hover:text-ink"
         >
           <ArrowLeft className="w-4 h-4" />
-          Directorio de Residentes
+          {isFamily ? 'Volver a Seguimiento' : 'Directorio de Residentes'}
         </button>
 
-        <Link
-          to={`/stats?residentId=${resident.id}`}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sage-100 text-sage-800 text-xs font-bold hover:bg-sage-200 transition"
-        >
-          <TrendingUp className="w-4 h-4" />
-          Estadísticas Comparativas
-        </Link>
+        {(isFamily || canView('stats')) && (
+          <Link
+            to={`/stats?residentId=${resident.id}`}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sage-100 text-sage-800 text-xs font-bold hover:bg-sage-200 transition"
+          >
+            <TrendingUp className="w-4 h-4" />
+            Estadísticas Comparativas
+          </Link>
+        )}
       </div>
 
       {/* Cabecera de la Ficha Clínica */}
@@ -264,9 +296,7 @@ export function ResidentClinicalPage() {
               {getInitials(resident.fullName)}
             </div>
             <div>
-              <h2 className="text-xl sm:text-2xl font-extrabold text-ink">
-                {resident.fullName}
-              </h2>
+              <h2 className="text-xl sm:text-2xl font-extrabold text-ink">{resident.fullName}</h2>
               <p className="text-xs sm:text-sm text-ink-muted mt-0.5">
                 Hab. <strong>{resident.roomNumber}</strong>
                 {resident.bed ? `-${resident.bed}` : ''} · {calculateAge(resident.birthDate)} años · Sangre{' '}
@@ -288,8 +318,8 @@ export function ResidentClinicalPage() {
             </div>
           </div>
 
-          {canEdit && (
-            <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2">
+            {canEditVitals && (
               <button
                 type="button"
                 onClick={() => {
@@ -301,6 +331,8 @@ export function ResidentClinicalPage() {
                 <HeartPulse className="w-4 h-4" />
                 Tomar Signos
               </button>
+            )}
+            {canEditNotes && (
               <button
                 type="button"
                 onClick={() => {
@@ -312,20 +344,22 @@ export function ResidentClinicalPage() {
                 <FileText className="w-4 h-4" />
                 Nota Diaria
               </button>
-            </div>
-          )}
+            )}
+            {canEditResidentProfile && (
+              <button
+                type="button"
+                onClick={() => setShowEditResidentModal(true)}
+                className="btn-secondary !min-h-[42px] !py-2 !px-4 text-xs"
+              >
+                <Edit3 className="w-4 h-4 text-sage-700" />
+                Editar y Accesos
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Pestañas de Ficha Clínica */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-6 pt-5 border-t border-cream-100">
-          {(
-            [
-              { id: 'vitals', label: 'Signos Vitales', icon: Activity },
-              { id: 'medications', label: 'Medicamentos / Kardex', icon: Pill },
-              { id: 'notes', label: 'Notas Diarias', icon: FileText },
-              { id: 'profile', label: 'Ficha Base y Urgencias', icon: ShieldAlert },
-            ] as const
-          ).map((item) => {
+          {availableTabs.map((item) => {
             const Icon = item.icon;
             return (
               <button
@@ -347,10 +381,13 @@ export function ResidentClinicalPage() {
       </section>
 
       {/* TAB 1: SIGNOS VITALES */}
-      {tab === 'vitals' && (
+      {tab === 'vitals' && canViewVitals && (
         <section className="space-y-4">
-          {showVitalForm && canEdit && (
-            <form onSubmit={handleSaveVital} className="card-warm p-6 space-y-4 border-2 border-sage-200">
+          {showVitalForm && canEditVitals && (
+            <form
+              onSubmit={handleSaveVital}
+              className="card-warm p-6 space-y-4 border-2 border-sage-200"
+            >
               <div className="flex items-center justify-between">
                 <h3 className="text-base font-extrabold text-ink">
                   Registrar Toma de Signos Vitales
@@ -470,7 +507,7 @@ export function ResidentClinicalPage() {
                   onChange={(e) => setNotifyFamilyAlert(e.target.checked)}
                   className="w-4 h-4 accent-sage-600"
                 />
-                Notificar automáticamente a familiares vinculados si algún signo sale de rango de referencia
+                Notificar automáticamente a familiares vinculados si algún signo sale de rango
               </label>
 
               <div className="flex justify-end gap-2">
@@ -486,7 +523,7 @@ export function ResidentClinicalPage() {
               <h3 className="text-base font-extrabold text-ink">
                 Historial de Signos Vitales ({vitals.length})
               </h3>
-              {canEdit && !showVitalForm && (
+              {canEditVitals && !showVitalForm && (
                 <button
                   type="button"
                   onClick={() => setShowVitalForm(true)}
@@ -538,7 +575,9 @@ export function ResidentClinicalPage() {
                       </div>
                       <div>
                         <p className="text-[10px] uppercase text-ink-soft font-bold">Temp</p>
-                        <p className="text-sm font-extrabold text-ink">{v.temperature.toFixed(1)}°</p>
+                        <p className="text-sm font-extrabold text-ink">
+                          {v.temperature.toFixed(1)}°
+                        </p>
                       </div>
                     </div>
                   </div>
@@ -550,13 +589,13 @@ export function ResidentClinicalPage() {
       )}
 
       {/* TAB 2: MEDICAMENTOS Y KARDEX */}
-      {tab === 'medications' && (
+      {tab === 'medications' && canViewMeds && (
         <section className="space-y-5">
           <div className="flex items-center justify-between">
             <h3 className="text-base font-extrabold text-ink">
               Esquema Terapéutico Activo ({medications.length})
             </h3>
-            {canEdit && (
+            {canEditMeds && (
               <button
                 type="button"
                 onClick={() => setShowMedForm(!showMedForm)}
@@ -568,8 +607,11 @@ export function ResidentClinicalPage() {
             )}
           </div>
 
-          {showMedForm && canEdit && (
-            <form onSubmit={handleSaveMedication} className="card-warm p-6 space-y-4 border-2 border-sage-200">
+          {showMedForm && canEditMeds && (
+            <form
+              onSubmit={handleSaveMedication}
+              className="card-warm p-6 space-y-4 border-2 border-sage-200"
+            >
               <h4 className="text-sm font-extrabold text-ink">Nueva Indicación Farmacológica</h4>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
@@ -711,7 +753,7 @@ export function ResidentClinicalPage() {
                     )}
                   </div>
 
-                  {canEdit && (
+                  {canEditMeds && (
                     <div className="flex items-center gap-2 pt-2 border-t border-cream-100">
                       <button
                         type="button"
@@ -735,7 +777,6 @@ export function ResidentClinicalPage() {
             })}
           </div>
 
-          {/* Bitácora reciente de administración */}
           <div className="card-warm p-5">
             <h4 className="text-sm font-extrabold text-ink mb-3">
               Bitácora de Administración Reciente
@@ -776,10 +817,13 @@ export function ResidentClinicalPage() {
       )}
 
       {/* TAB 3: NOTAS CLÍNICAS DIARIAS */}
-      {tab === 'notes' && (
+      {tab === 'notes' && canViewNotes && (
         <section className="space-y-4">
-          {showNoteForm && canEdit && (
-            <form onSubmit={handleSaveNote} className="card-warm p-6 space-y-4 border-2 border-sage-200">
+          {showNoteForm && canEditNotes && (
+            <form
+              onSubmit={handleSaveNote}
+              className="card-warm p-6 space-y-4 border-2 border-sage-200"
+            >
               <h3 className="text-base font-extrabold text-ink">Nueva Nota Clínica Diaria</h3>
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                 <div>
@@ -864,7 +908,7 @@ export function ResidentClinicalPage() {
                   required
                   value={clinicalSummary}
                   onChange={(e) => setClinicalSummary(e.target.value)}
-                  placeholder="Describe el estado general, tolerancia a alimentos, ánimo y observaciones relevantes..."
+                  placeholder="Describe el estado general, tolerancia a alimentos, ánimo..."
                   className="input-warm"
                 />
               </div>
@@ -876,7 +920,7 @@ export function ResidentClinicalPage() {
                   onChange={(e) => setVisibleToFamily(e.target.checked)}
                   className="w-4 h-4 accent-sage-600"
                 />
-                Visible en el portal de familiares vinculados (envía notificación push)
+                Visible en el apartado de familiares vinculados
               </label>
 
               <div className="flex justify-end gap-2">
@@ -904,7 +948,11 @@ export function ResidentClinicalPage() {
                 <div key={n.id} className="card-warm p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className={`px-2.5 py-1 rounded-xl text-xs font-bold ${MOOD_LABELS[n.mood].badge}`}>
+                      <span
+                        className={`px-2.5 py-1 rounded-xl text-xs font-bold ${
+                          MOOD_LABELS[n.mood].badge
+                        }`}
+                      >
                         {MOOD_LABELS[n.mood].label}
                       </span>
                       <span className="px-2.5 py-1 rounded-xl text-xs font-bold bg-cream-100 text-ink">
@@ -922,9 +970,15 @@ export function ResidentClinicalPage() {
                   </div>
                   <p className="text-sm text-ink leading-relaxed">{n.clinicalSummary}</p>
                   <div className="flex flex-wrap gap-3 text-xs text-ink-muted pt-2 border-t border-cream-100">
-                    <span>Apetito: <strong>{QUALITY_LABELS[n.appetite]}</strong></span>
-                    <span>Hidratación: <strong>{QUALITY_LABELS[n.hydration]}</strong></span>
-                    <span>Descanso: <strong>{QUALITY_LABELS[n.sleepQuality]}</strong></span>
+                    <span>
+                      Apetito: <strong>{QUALITY_LABELS[n.appetite]}</strong>
+                    </span>
+                    <span>
+                      Hidratación: <strong>{QUALITY_LABELS[n.hydration]}</strong>
+                    </span>
+                    <span>
+                      Descanso: <strong>{QUALITY_LABELS[n.sleepQuality]}</strong>
+                    </span>
                     {n.activities && <span>• Actividades: {n.activities}</span>}
                   </div>
                 </div>
@@ -934,7 +988,7 @@ export function ResidentClinicalPage() {
         </section>
       )}
 
-      {/* TAB 4: FICHA BASE Y CONTACTOS DE EMERGENCIA */}
+      {/* TAB 4: FICHA BASE, ACCESOS DEL PACIENTE Y URGENCIAS */}
       {tab === 'profile' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <div className="card-warm p-6 space-y-4">
@@ -952,10 +1006,6 @@ export function ResidentClinicalPage() {
                 <dt className="text-ink-muted">Médico de cabecera</dt>
                 <dd className="font-bold text-ink">{resident.primaryDoctor}</dd>
               </div>
-              <div className="flex justify-between border-b border-cream-100 pb-2">
-                <dt className="text-ink-muted">Póliza / Seguro</dt>
-                <dd className="font-bold text-ink">{resident.insuranceInfo || 'Particular'}</dd>
-              </div>
               <div>
                 <dt className="text-ink-muted mb-1">Diagnósticos crónicos</dt>
                 <dd className="font-semibold text-ink">
@@ -971,43 +1021,92 @@ export function ResidentClinicalPage() {
             </dl>
           </div>
 
-          <div className="card-warm p-6 space-y-4">
-            <h3 className="text-base font-extrabold text-ink">Contactos Familiares y Emergencia</h3>
-            {resident.emergencyContacts.length === 0 ? (
-              <p className="text-sm text-ink-muted">Sin contactos de emergencia registrados.</p>
-            ) : (
-              <div className="space-y-3">
-                {resident.emergencyContacts.map((contact, idx) => (
-                  <div
-                    key={idx}
-                    className="p-4 rounded-2xl bg-cream-50 border border-cream-200 flex items-center justify-between gap-3"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <p className="text-sm font-extrabold text-ink">{contact.name}</p>
-                        {contact.isPrimary && (
-                          <span className="px-2 py-0.5 rounded-md bg-sage-100 text-sage-800 text-[10px] font-bold">
-                            Principal
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-ink-muted mt-0.5">
-                        {contact.relationship} · {contact.phone}
-                      </p>
-                    </div>
-                    <a
-                      href={`tel:${contact.phone}`}
-                      className="btn-primary !min-h-[40px] !px-3.5 !py-2 text-xs"
+          <div className="space-y-5">
+            {!isFamily && (
+              <div className="card-warm p-6 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-base font-extrabold text-ink">
+                    Accesos al Apartado del Paciente
+                  </h3>
+                  {canEditResidentProfile && (
+                    <button
+                      type="button"
+                      onClick={() => setShowEditResidentModal(true)}
+                      className="text-xs font-bold text-sage-700 hover:underline"
                     >
-                      <Phone className="w-4 h-4" />
-                      Llamar
-                    </a>
+                      Administrar accesos
+                    </button>
+                  )}
+                </div>
+
+                {(resident.familyAccessEmails?.length || 0) === 0 &&
+                (resident.familyAccessPhones?.length || 0) === 0 ? (
+                  <p className="text-xs text-ink-muted">
+                    No hay correos ni celulares autorizados aún. Usa “Administrar accesos” para vincular familiares.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {resident.familyAccessEmails?.map((em) => (
+                      <div
+                        key={em}
+                        className="px-3.5 py-2 rounded-xl bg-sage-50 text-xs font-bold text-sage-900 flex items-center gap-2"
+                      >
+                        <Mail className="w-3.5 h-3.5 text-sage-700" />
+                        {em}
+                      </div>
+                    ))}
+                    {resident.familyAccessPhones?.map((ph) => (
+                      <div
+                        key={ph}
+                        className="px-3.5 py-2 rounded-xl bg-sage-50 text-xs font-bold text-sage-900 flex items-center gap-2"
+                      >
+                        <Smartphone className="w-3.5 h-3.5 text-sage-700" />
+                        {ph}
+                      </div>
+                    ))}
                   </div>
-                ))}
+                )}
               </div>
             )}
+
+            <div className="card-warm p-6 space-y-4">
+              <h3 className="text-base font-extrabold text-ink">Contactos de Emergencia</h3>
+              {resident.emergencyContacts.length === 0 ? (
+                <p className="text-sm text-ink-muted">Sin contactos registrados.</p>
+              ) : (
+                <div className="space-y-3">
+                  {resident.emergencyContacts.map((contact, idx) => (
+                    <div
+                      key={idx}
+                      className="p-4 rounded-2xl bg-cream-50 border border-cream-200 flex items-center justify-between gap-3"
+                    >
+                      <div>
+                        <p className="text-sm font-extrabold text-ink">{contact.name}</p>
+                        <p className="text-xs text-ink-muted mt-0.5">
+                          {contact.relationship} · {contact.phone}
+                        </p>
+                      </div>
+                      <a
+                        href={`tel:${contact.phone}`}
+                        className="btn-primary !min-h-[40px] !px-3.5 !py-2 text-xs"
+                      >
+                        <Phone className="w-4 h-4" />
+                        Llamar
+                      </a>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
+      )}
+
+      {showEditResidentModal && canEditResidentProfile && (
+        <ResidentFormModal
+          existingResident={resident}
+          onClose={() => setShowEditResidentModal(false)}
+        />
       )}
     </div>
   );

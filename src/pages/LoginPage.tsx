@@ -4,7 +4,6 @@ import { RecaptchaVerifier, type ConfirmationResult } from 'firebase/auth';
 import {
   AlertCircle,
   ArrowRight,
-  Building2,
   CheckCircle2,
   HeartHandshake,
   LogOut,
@@ -15,8 +14,7 @@ import {
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import { useApp, type SessionHydrationResult } from '../context/AppContext';
-import { getKnownTenantsCache, normalizePhoneE164 } from '../services/firestore';
-import type { AppUser, Tenant } from '../types';
+import { normalizePhoneE164 } from '../services/firestore';
 
 function GoogleLogoIcon() {
   return (
@@ -49,19 +47,14 @@ export function LoginPage() {
     sendPhoneOtp,
     verifyPhoneOtp,
     registerAndBootstrapFirstSede,
-    selectTenant,
     signOut,
     getDefaultRouteForUser,
   } = useApp();
   const navigate = useNavigate();
 
-  const knownTenants = getKnownTenantsCache();
-  const [preferredTenantId, setPreferredTenantId] = useState<string>(knownTenants[0]?.id || '');
-
-  // Pestaña de método de autenticación: 'google' o 'phone'
   const [authTab, setAuthTab] = useState<'google' | 'phone'>('google');
 
-  // Estado autenticación por Teléfono Móvil (SMS OTP)
+  // Teléfono Móvil (SMS OTP)
   const [countryCode, setCountryCode] = useState('+52');
   const [phoneInput, setPhoneInput] = useState('');
   const [otpCode, setOtpCode] = useState('');
@@ -69,17 +62,11 @@ export function LoginPage() {
   const recaptchaRef = useRef<RecaptchaVerifier | null>(null);
   const recaptchaContainerRef = useRef<HTMLDivElement | null>(null);
 
-  // Selector post-login cuando el usuario pertenece a varias residencias
-  const [pendingTenantChoice, setPendingTenantChoice] = useState<{
-    user: AppUser;
-    tenants: Tenant[];
-  } | null>(null);
-
-  // Estado de registro inicial de residencia (cuando un usuario autenticado aún no tiene sede ni invitación)
+  // Registro inicial si la organización aún no tiene ninguna residencia dada de alta
   const [showCreateSedeForm, setShowCreateSedeForm] = useState(false);
   const [fullName, setFullName] = useState('');
-  const [residenceName, setResidenceName] = useState('Casa de Descanso Los Olivos');
-  const [residenceCode, setResidenceCode] = useState('OLIVOS');
+  const [residenceName, setResidenceName] = useState('Residencia Principal');
+  const [residenceCode, setResidenceCode] = useState('PRINCIPAL');
   const [address, setAddress] = useState('Av. de la Paz 240, Col. Jardines');
   const [phone, setPhone] = useState('+52 55 4123 8890');
   const [seedSampleData, setSeedSampleData] = useState(true);
@@ -136,10 +123,6 @@ export function LoginPage() {
     if (res.needsBootstrap || !res.profile) {
       return;
     }
-    if (res.tenants.length > 1 && !preferredTenantId) {
-      setPendingTenantChoice({ user: res.profile, tenants: res.tenants });
-      return;
-    }
     navigate(getDefaultRouteForUser(res.profile), { replace: true });
   };
 
@@ -147,14 +130,14 @@ export function LoginPage() {
     setError(null);
     setSubmitting(true);
     try {
-      const res = await signInWithGoogle(preferredTenantId || undefined);
+      const res = await signInWithGoogle();
       handlePostAuthResult(res);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'No fue posible iniciar sesión con Google.';
       if (msg.includes('popup-closed-by-user')) {
         setError('Cerraste la ventana de Google antes de completar el acceso.');
       } else if (msg.includes('unauthorized-domain')) {
-        setError('Dominio no autorizado en Firebase Auth. Verifica Dominios Autorizados en Firebase Console.');
+        setError('Dominio no autorizado en Firebase Auth.');
       } else {
         setError(msg);
       }
@@ -198,11 +181,7 @@ export function LoginPage() {
     setError(null);
     setSubmitting(true);
     try {
-      const res = await verifyPhoneOtp(
-        confirmationResult,
-        otpCode,
-        preferredTenantId || undefined
-      );
+      const res = await verifyPhoneOtp(confirmationResult, otpCode);
       handlePostAuthResult(res);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Código incorrecto.';
@@ -241,47 +220,7 @@ export function LoginPage() {
     }
   };
 
-  // Modal de elección cuando el usuario pertenece a 2 o más casas de asilo
-  if (pendingTenantChoice) {
-    return (
-      <div className="min-h-screen bg-cream flex items-center justify-center p-4">
-        <div className="card-warm max-w-md w-full p-7 sm:p-8">
-          <div className="w-14 h-14 rounded-2xl bg-sage-100 text-sage-700 flex items-center justify-center mb-5">
-            <Building2 className="w-7 h-7" />
-          </div>
-          <h1 className="text-2xl font-extrabold text-ink">Selecciona tu Residencia</h1>
-          <p className="text-sm text-ink-muted mt-1.5">
-            Hola <strong>{pendingTenantChoice.user.fullName}</strong>, tu cuenta tiene acceso a{' '}
-            {pendingTenantChoice.tenants.length} casas de asilo. ¿A cuál deseas ingresar ahora?
-          </p>
-
-          <div className="mt-6 space-y-3">
-            {pendingTenantChoice.tenants.map((tenant) => (
-              <button
-                key={tenant.id}
-                type="button"
-                onClick={() => {
-                  selectTenant(tenant.id);
-                  navigate(getDefaultRouteForUser(pendingTenantChoice.user), { replace: true });
-                }}
-                className="w-full text-left p-4 rounded-2xl border border-cream-200 bg-cream-50 hover:bg-sage-50 hover:border-sage-300 transition flex items-center justify-between gap-3"
-              >
-                <div>
-                  <p className="font-bold text-ink">{tenant.name}</p>
-                  <p className="text-xs text-ink-muted mt-0.5">{tenant.address}</p>
-                </div>
-                <span className="px-2.5 py-1 rounded-xl bg-white text-xs font-bold text-sage-700 border border-cream-200">
-                  {tenant.code}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // Vista cuando el usuario ya se autenticó con Google o Teléfono pero aún no tiene invitación ni sede
+  // Pantalla cuando un correo o celular autenticado no tiene permisos asignados aún
   if (firebaseUser && needsBootstrap) {
     const identityLabel = firebaseUser.email || firebaseUser.phoneNumber || 'Cuenta verificada';
     return (
@@ -291,7 +230,7 @@ export function LoginPage() {
             <div className="inline-flex items-center justify-center w-16 h-16 rounded-3xl bg-sage-600 text-white shadow-warm-lg mb-4">
               <HeartHandshake className="w-9 h-9" />
             </div>
-            <h1 className="text-2xl font-extrabold text-ink">Cuenta Verificada</h1>
+            <h1 className="text-2xl font-extrabold text-ink">Acceso en Espera de Asignación</h1>
             <p className="text-sm text-ink-muted mt-1">{identityLabel}</p>
           </div>
 
@@ -306,33 +245,33 @@ export function LoginPage() {
             {!showCreateSedeForm ? (
               <div className="space-y-4">
                 <div className="p-4 rounded-2xl bg-cream-50 border border-cream-200 text-sm text-ink leading-relaxed">
-                  <p className="font-extrabold text-ink mb-1">
-                    Aún no tienes una residencia asignada
+                  <p className="font-extrabold text-ink mb-1.5">
+                    Tu correo o celular aún no tiene permisos registrados
                   </p>
                   <p className="text-xs text-ink-muted">
-                    • Si eres <strong>familiar o personal de enfermería</strong>, solicita en administración que vinculen tu correo o teléfono (<strong>{identityLabel}</strong>) a la residencia.
+                    • Si eres <strong>familiar</strong>, solicita en recepción que agreguen{' '}
+                    <strong>{identityLabel}</strong> en el expediente de tu adulto mayor.
                   </p>
-                  <p className="text-xs text-ink-muted mt-2">
-                    • Si eres <strong>director(a) o administrador(a)</strong>, puedes dar de alta tu primera casa de asilo ahora mismo.
+                  <p className="text-xs text-ink-muted mt-1.5">
+                    • Si eres <strong>enfermero(a) o colaborador</strong>, solicita en Dirección que habiliten tus permisos de acceso.
                   </p>
                 </div>
 
                 <button
                   type="button"
-                  onClick={() => setShowCreateSedeForm(true)}
+                  onClick={() => signOut()}
                   className="btn-primary w-full"
                 >
-                  <Sparkles className="w-5 h-5" />
-                  Soy Dirección: Crear Nueva Residencia
+                  <LogOut className="w-4 h-4" />
+                  Intentar con otra cuenta o número
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => signOut()}
-                  className="btn-secondary w-full text-xs"
+                  onClick={() => setShowCreateSedeForm(true)}
+                  className="w-full text-xs font-bold text-ink-muted hover:text-sage-700 py-1"
                 >
-                  <LogOut className="w-4 h-4" />
-                  Cambiar de cuenta o teléfono
+                  Inicializar residencia por primera vez (Dirección)
                 </button>
               </div>
             ) : (
@@ -340,8 +279,7 @@ export function LoginPage() {
                 <div className="p-3.5 rounded-2xl bg-sage-50 border border-sage-100 text-xs text-sage-800 flex items-start gap-2.5">
                   <Sparkles className="w-4 h-4 text-sage-600 shrink-0 mt-0.5" />
                   <span>
-                    Configura tu casa de asilo aislada (`tenantId`). Quedarás registrado como{' '}
-                    <strong>Dirección (Admin)</strong> con <strong>{identityLabel}</strong>.
+                    Configura la residencia inicial con tu cuenta <strong>{identityLabel}</strong>.
                   </span>
                 </div>
 
@@ -352,14 +290,13 @@ export function LoginPage() {
                     required
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Ej. Dra. Patricia Gómez"
                     className="input-warm"
                   />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="sm:col-span-2">
-                    <label className="label-warm">Nombre de la Casa de Asilo</label>
+                    <label className="label-warm">Nombre de la Residencia</label>
                     <input
                       type="text"
                       required
@@ -369,7 +306,7 @@ export function LoginPage() {
                     />
                   </div>
                   <div>
-                    <label className="label-warm">Código</label>
+                    <label className="label-warm">Clave</label>
                     <input
                       type="text"
                       required
@@ -382,7 +319,7 @@ export function LoginPage() {
                 </div>
 
                 <div>
-                  <label className="label-warm">Dirección física de la sede</label>
+                  <label className="label-warm">Dirección</label>
                   <input
                     type="text"
                     required
@@ -393,7 +330,7 @@ export function LoginPage() {
                 </div>
 
                 <div>
-                  <label className="label-warm">Teléfono de recepción / urgencias</label>
+                  <label className="label-warm">Teléfono</label>
                   <input
                     type="tel"
                     required
@@ -410,12 +347,12 @@ export function LoginPage() {
                     onChange={(e) => setSeedSampleData(e.target.checked)}
                     className="mt-1 w-5 h-5 accent-sage-600 rounded"
                   />
-                  <span className="text-xs text-ink leading-relaxed">
-                    <strong>Cargar residentes y datos clínicos de demostración</strong> (3 adultos mayores, 6 meses de signos vitales, medicamentos, notas, citas y pagos).
+                  <span className="text-xs text-ink">
+                    <strong>Cargar datos clínicos de muestra</strong> para pruebas inmediatas.
                   </span>
                 </label>
 
-                <div className="flex gap-2 pt-1">
+                <div className="flex gap-2">
                   <button
                     type="button"
                     onClick={() => setShowCreateSedeForm(false)}
@@ -424,7 +361,7 @@ export function LoginPage() {
                     Atrás
                   </button>
                   <button type="submit" disabled={submitting} className="btn-primary flex-1">
-                    {submitting ? 'Creando residencia...' : 'Crear Sede e Ingresar'}
+                    {submitting ? 'Inicializando...' : 'Crear e Ingresar'}
                   </button>
                 </div>
               </form>
@@ -438,39 +375,18 @@ export function LoginPage() {
   return (
     <div className="min-h-screen bg-cream flex flex-col justify-center py-10 px-4 sm:px-6">
       <div className="max-w-md w-full mx-auto">
-        {/* Cabecera cálida Stitch */}
         <div className="text-center mb-7">
           <div className="inline-flex items-center justify-center w-16 h-16 rounded-3xl bg-sage-600 text-white shadow-warm-lg mb-4">
             <HeartHandshake className="w-9 h-9" />
           </div>
           <h1 className="text-3xl font-extrabold text-ink tracking-tight">AsiloCare</h1>
           <p className="text-sm text-ink-muted mt-1.5 max-w-xs mx-auto leading-relaxed">
-            Cuidado clínico cálido, conectado y transparente para casas de descanso y familias.
+            Plataforma clínica, administrativa y familiar de nuestra casa de descanso.
           </p>
         </div>
 
         <div className="card-warm p-6 sm:p-8 space-y-5">
-          {/* Selector de Residencia */}
-          <div>
-            <label className="label-warm" htmlFor="residence-select">
-              Casa de Asilo / Residencia
-            </label>
-            <select
-              id="residence-select"
-              value={preferredTenantId}
-              onChange={(e) => setPreferredTenantId(e.target.value)}
-              className="input-warm font-medium"
-            >
-              <option value="">Detectar automáticamente según mi cuenta</option>
-              {knownTenants.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name} ({t.code})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Pestañas de proveedor: Google vs Teléfono Móvil */}
+          {/* Pestañas de acceso: Google vs Teléfono Móvil */}
           <div className="bg-cream-100 p-1.5 rounded-2xl grid grid-cols-2 gap-1.5 border border-cream-200">
             <button
               type="button"
@@ -478,7 +394,7 @@ export function LoginPage() {
                 setAuthTab('google');
                 setError(null);
               }}
-              className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition ${
+              className={`min-h-[46px] rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition ${
                 authTab === 'google'
                   ? 'bg-white text-ink shadow-sm'
                   : 'text-ink-muted hover:text-ink'
@@ -493,7 +409,7 @@ export function LoginPage() {
                 setAuthTab('phone');
                 setError(null);
               }}
-              className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition ${
+              className={`min-h-[46px] rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition ${
                 authTab === 'phone'
                   ? 'bg-white text-ink shadow-sm'
                   : 'text-ink-muted hover:text-ink'
@@ -512,26 +428,26 @@ export function LoginPage() {
           )}
 
           {authTab === 'google' ? (
-            <div className="space-y-4">
+            <div className="space-y-4 py-1">
               <button
                 type="button"
                 disabled={submitting}
                 onClick={handleGoogleSignIn}
-                className="w-full min-h-[54px] px-5 py-3.5 rounded-2xl bg-white border-2 border-cream-200 hover:border-sage-400 hover:bg-cream-50 active:scale-[0.99] transition-all flex items-center justify-center gap-3 font-extrabold text-ink shadow-warm disabled:opacity-50"
+                className="w-full min-h-[56px] px-5 py-3.5 rounded-2xl bg-white border-2 border-cream-200 hover:border-sage-400 hover:bg-cream-50 active:scale-[0.99] transition-all flex items-center justify-center gap-3 font-extrabold text-ink shadow-warm disabled:opacity-50"
               >
                 <GoogleLogoIcon />
                 <span>{submitting ? 'Conectando con Google...' : 'Continuar con Google'}</span>
               </button>
 
               <p className="text-xs text-center text-ink-muted leading-relaxed">
-                Accede con un toque usando el correo de Google autorizado por tu residencia o crea una sede nueva si eres Dirección.
+                La aplicación mostrará automáticamente tus módulos clínicos, administrativos o el apartado de tu familiar según los permisos de tu cuenta.
               </p>
             </div>
           ) : !confirmationResult ? (
             <form onSubmit={handleSendSms} className="space-y-4">
               <div>
                 <label className="label-warm" htmlFor="phone-input">
-                  Número de celular (recibirás un código SMS)
+                  Número de celular registrado
                 </label>
                 <div className="flex gap-2">
                   <select
@@ -565,7 +481,7 @@ export function LoginPage() {
               </div>
 
               <button type="submit" disabled={submitting} className="btn-primary w-full">
-                {submitting ? 'Enviando código SMS...' : 'Enviar Código por SMS'}
+                {submitting ? 'Enviando código SMS...' : 'Recibir Código por SMS'}
                 <ArrowRight className="w-5 h-5" />
               </button>
             </form>
@@ -617,17 +533,11 @@ export function LoginPage() {
             </form>
           )}
 
-          {/* Contenedor invisible para Firebase reCAPTCHA de Phone Auth */}
           <div id="recaptcha-container" ref={recaptchaContainerRef} />
 
-          <div className="pt-4 border-t border-cream-100 text-xs text-ink-muted space-y-1.5">
-            <div className="flex items-center gap-1.5 font-bold text-ink">
-              <ShieldCheck className="w-4 h-4 text-sage-600" />
-              <span>Acceso sin contraseñas y aislado por rol:</span>
-            </div>
-            <p>• <strong>Dirección:</strong> Gestión de sede, usuarios, pagos y reportes.</p>
-            <p>• <strong>Enfermería:</strong> Signos vitales, kardex, notas y entrega de turno.</p>
-            <p>• <strong>Familiar:</strong> Seguimiento exclusivo de su adulto mayor vinculado.</p>
+          <div className="pt-4 border-t border-cream-100 flex items-center justify-center gap-2 text-xs text-ink-muted">
+            <ShieldCheck className="w-4 h-4 text-sage-600 shrink-0" />
+            <span>Vistas y permisos dinámicos según tu perfil autorizado</span>
           </div>
         </div>
       </div>

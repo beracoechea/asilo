@@ -27,9 +27,10 @@ export function NotificationsPage() {
     residents,
     notifications,
     enablePushNotifications,
+    canEdit,
   } = useApp();
 
-  const canSend = profile?.role === 'admin' || profile?.role === 'staff';
+  const canSend = profile?.role !== 'family' && canEdit('notifications');
   const [filter, setFilter] = useState<'all' | 'unread' | NotificationType>('all');
   const [showCompose, setShowCompose] = useState(false);
 

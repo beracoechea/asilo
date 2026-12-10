@@ -10,10 +10,10 @@ import type { Appointment, AppointmentType } from '../types';
 import { APPOINTMENT_TYPE_META, formatDateTime } from '../utils/format';
 
 export function SchedulePage() {
-  const { activeTenant, activeTenantId, profile, residents, selectedResident } = useApp();
+  const { activeTenant, activeTenantId, profile, residents, selectedResident, canEdit } = useApp();
 
   const isFamily = profile?.role === 'family';
-  const canManage = profile?.role === 'admin' || profile?.role === 'staff';
+  const canManage = !isFamily && canEdit('schedule');
   const targetResidentId = isFamily ? selectedResident?.id || residents[0]?.id || null : null;
 
   const [appointments, setAppointments] = useState<Appointment[]>([]);
