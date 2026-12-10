@@ -18,6 +18,18 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
+  DisplayModeToggle,
+  DistributionBarsCard,
+  ExcelTableCard,
+  FindingsPanel,
+  SortableHeader,
+  TimelineProjectionChart,
+  exportRowsToCsv,
+  useViewDisplayMode,
+  type FindingInsight,
+  type TimePointSeries,
+} from '../components/DataViewPrimitives';
+import {
   calculateMedicationForecast,
   restockMedication,
   saveMedication,
@@ -36,6 +48,15 @@ import type {
 
 type LogisticsViewMode = 'by_patient' | 'consolidated';
 type LogisticsFilter = 'all' | 'urgent' | 'week' | 'family' | 'pharmacy';
+type MedSortKey =
+  | 'urgency'
+  | 'resident'
+  | 'medication'
+  | 'daily'
+  | 'stock'
+  | 'days'
+  | 'depletion'
+  | 'order';
 
 const URGENCY_ORDER: Record<LogisticsUrgency, number> = {
   out_of_stock: 0,
@@ -127,6 +148,7 @@ export function MedicationInventoryPage() {
   const { activeTenant, activeTenantId, profile, residents, canEdit } = useApp();
   const canEditMeds = canEdit('medications');
 
+  const [displayMode, setDisplayMode] = useViewDisplayMode('meds_logistics', 'cards');
   const [medications, setMedications] = useState<Medication[]>([]);
   const [logs, setLogs] = useState<MedicationLog[]>([]);
 
@@ -136,9 +158,24 @@ export function MedicationInventoryPage() {
   const [search, setSearch] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
 
+  // Ordenamiento para vista Lista Excel
+  const [sortKey, setSortKey] = useState<MedSortKey>('urgency');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+
+  const handleSort = (key: MedSortKey) => {
+    if (sortKey === key) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(key);
+      setSortDir('asc');
+    }
+  };
+
   // Modal de Entrada / Ajuste de Inventario
   const [restockTarget, setRestockTarget] = useState<EnrichedMedicationItem | null>(null);
-  const [restockMode, setRestockMode] = useState<'add_boxes' | 'add_units' | 'set_exact'>('add_boxes');
+  const [restockMode, setRestockMode] = useState<'add_boxes' | 'add_units' | 'set_exact'>(
+    'add_boxes'
+  );
   const [boxesCount, setBoxesCount] = useState('1');
   const [unitsInput, setUnitsInput] = useState('30');
   const [savingRestock, setSavingRestock] = useState(false);
@@ -172,7 +209,6 @@ export function MedicationInventoryPage() {
     };
   }, [activeTenantId]);
 
-  // Calcular proyección logística por cada medicamento activo
   const enrichedItems = useMemo<EnrichedMedicationItem[]>(() => {
     const now = Date.now();
     return medications
@@ -196,7 +232,6 @@ export function MedicationInventoryPage() {
       });
   }, [medications, logs, residents, targetCycleDays]);
 
-  // KPIs globales de logística
   const kpis = useMemo(() => {
     const urgentCount = enrichedItems.filter(
       (i) =>
@@ -227,7 +262,6 @@ export function MedicationInventoryPage() {
     };
   }, [enrichedItems]);
 
-  // Filtro de búsqueda + estado logístico
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
     return enrichedItems.filter((item) => {
@@ -259,7 +293,40 @@ export function MedicationInventoryPage() {
     });
   }, [enrichedItems, filter, search]);
 
-  // Consolidado por molécula / gramaje para almacén y compras
+  const sortedTableItems = useMemo(() => {
+    const factor = sortDir === 'asc' ? 1 : -1;
+    return [...filteredItems].sort((a, b) => {
+      switch (sortKey) {
+        case 'urgency':
+          return (
+            factor *
+            (URGENCY_ORDER[a.forecast.urgency] - URGENCY_ORDER[b.forecast.urgency])
+          );
+        case 'resident':
+          return factor * a.med.residentName.localeCompare(b.med.residentName);
+        case 'medication':
+          return factor * a.med.name.localeCompare(b.med.name);
+        case 'daily':
+          return factor * (a.forecast.effectiveDailyUnits - b.forecast.effectiveDailyUnits);
+        case 'stock':
+          return factor * (a.med.stockCount - b.med.stockCount);
+        case 'days':
+          return (
+            factor *
+            ((a.forecast.daysRemaining ?? 9999) - (b.forecast.daysRemaining ?? 9999))
+          );
+        case 'depletion':
+          return (
+            factor *
+            ((a.forecast.depletionDateMs ?? Number.MAX_SAFE_INTEGER) -
+              (b.forecast.depletionDateMs ?? Number.MAX_SAFE_INTEGER))
+          );
+        case 'order':
+          return factor * (a.forecast.unitsNeededForCycle - b.forecast.unitsNeededForCycle);
+      }
+    });
+  }, [filteredItems, sortKey, sortDir]);
+
   const consolidatedGroups = useMemo<ConsolidatedMoleculeGroup[]>(() => {
     const map = new Map<string, EnrichedMedicationItem[]>();
     for (const item of filteredItems) {
@@ -274,17 +341,12 @@ export function MedicationInventoryPage() {
     const groups: ConsolidatedMoleculeGroup[] = [];
     map.forEach((items, key) => {
       const sample = items[0];
-      const totalStock = Number(
-        items.reduce((s, x) => s + x.med.stockCount, 0).toFixed(2)
-      );
+      const totalStock = Number(items.reduce((s, x) => s + x.med.stockCount, 0).toFixed(2));
       const totalDailyUnits = Number(
         items.reduce((s, x) => s + x.forecast.effectiveDailyUnits, 0).toFixed(2)
       );
       const totalMonthlyUnits = Math.ceil(totalDailyUnits * 30);
-      const totalUnitsToOrder = items.reduce(
-        (s, x) => s + x.forecast.unitsNeededForCycle,
-        0
-      );
+      const totalUnitsToOrder = items.reduce((s, x) => s + x.forecast.unitsNeededForCycle, 0);
       const unitsPerBox = sample.forecast.unitsPerBox;
       const totalBoxesToOrder =
         totalUnitsToOrder > 0 ? Math.max(1, Math.ceil(totalUnitsToOrder / unitsPerBox)) : 0;
@@ -328,6 +390,171 @@ export function MedicationInventoryPage() {
       (a, b) => URGENCY_ORDER[a.worstUrgency] - URGENCY_ORDER[b.worstUrgency]
     );
   }, [filteredItems]);
+
+  // Métricos y Proyecciones en el tiempo (curva de agotamiento semanal + hallazgos)
+  const logisticsAnalytics = useMemo(() => {
+    const depletionSeries: TimePointSeries[] = [];
+    // Histórico últimos 14 días (dosis administradas por semana) vs próximas 5 semanas (tratamientos que se agotan)
+    for (let w = 1; w <= 6; w++) {
+      const maxDays = w * 7;
+      const minDays = (w - 1) * 7;
+      const countInWeek = enrichedItems.filter((item) => {
+        const d = item.forecast.daysRemaining;
+        if (d == null) return false;
+        return w === 1 ? d <= maxDays : d > minDays && d <= maxDays;
+      }).length;
+      depletionSeries.push({
+        label: w === 1 ? 'Hoy - 7d' : `Semana ${w}`,
+        value: countInWeek,
+        projected: w > 1,
+        hint: `${minDays}-${maxDays}d`,
+      });
+    }
+
+    const urgencyBreakdown = [
+      {
+        label: 'Agotados / Críticos (≤ 2 días)',
+        value: enrichedItems.filter(
+          (i) => i.forecast.urgency === 'out_of_stock' || i.forecast.urgency === 'critical'
+        ).length,
+        tone: 'terracotta' as const,
+      },
+      {
+        label: 'En ventana de pedido inmediato',
+        value: enrichedItems.filter((i) => i.forecast.urgency === 'reorder_now').length,
+        tone: 'amber' as const,
+      },
+      {
+        label: 'Próximo ciclo (7 a 12 días)',
+        value: enrichedItems.filter((i) => i.forecast.urgency === 'upcoming').length,
+        tone: 'sage' as const,
+      },
+      {
+        label: 'Abasto holgado (> 12 días)',
+        value: enrichedItems.filter((i) => i.forecast.urgency === 'healthy').length,
+        tone: 'sage' as const,
+      },
+    ];
+
+    const sourceBreakdown = [
+      {
+        label: 'Abasto provisto por Familiar',
+        value: enrichedItems.filter((i) => (i.med.supplySource || 'family') === 'family')
+          .length,
+        tone: 'sage' as const,
+      },
+      {
+        label: 'Compra directa del Asilo / Farmacia',
+        value: enrichedItems.filter((i) => i.med.supplySource === 'pharmacy').length,
+        tone: 'amber' as const,
+      },
+    ];
+
+    // Polifarmacia por paciente
+    const byResidentCount = new Map<string, { name: string; count: number; dailyUnits: number }>();
+    for (const i of enrichedItems) {
+      const cur = byResidentCount.get(i.med.residentId) || {
+        name: i.med.residentName,
+        count: 0,
+        dailyUnits: 0,
+      };
+      cur.count += 1;
+      cur.dailyUnits += i.forecast.effectiveDailyUnits;
+      byResidentCount.set(i.med.residentId, cur);
+    }
+    const topPolypharmacy = Array.from(byResidentCount.values()).sort(
+      (a, b) => b.count - a.count || b.dailyUnits - a.dailyUnits
+    )[0];
+
+    const topMolecule = [...consolidatedGroups].sort(
+      (a, b) => b.totalDailyUnits - a.totalDailyUnits
+    )[0];
+
+    const findings: FindingInsight[] = [
+      {
+        title:
+          kpis.urgentCount > 0
+            ? `${kpis.urgentCount} tratamiento(s) requieren solicitud de resurtido hoy`
+            : 'Cero tratamientos en riesgo inmediato de desabasto',
+        detail:
+          kpis.urgentCount > 0
+            ? 'Revisa la lista urgente y envía aviso automático a los familiares vinculados para evitar omisión de dosis.'
+            : 'Todos los esquemas activos superan el margen mínimo de días de anticipación.',
+        tone: kpis.urgentCount > 0 ? 'critical' : 'positive',
+      },
+      {
+        title: `Proyección de consumo mensual: ${Math.ceil(
+          kpis.totalDailyUnits * 30
+        )} unidades`,
+        detail: `Para garantizar ${targetCycleDays} días continuos de tratamiento en toda la sede se requieren adquirir/recibir aproximadamente ${kpis.totalBoxesForCycle} cajas comerciales.`,
+        tone: 'projection',
+      },
+      ...(topMolecule
+        ? [
+            {
+              title: `Fármaco de mayor rotación: ${topMolecule.name} (${topMolecule.dosage})`,
+              detail: `Consumido por ${topMolecule.items.length} adulto(s) mayor(es) a razón de ${topMolecule.totalDailyUnits} ${topMolecule.unit}/día (${topMolecule.totalStock} en existencia).`,
+              tone: 'projection' as const,
+            },
+          ]
+        : []),
+      ...(topPolypharmacy
+        ? [
+            {
+              title: `Mayor vigilancia farmacológica: ${topPolypharmacy.name}`,
+              detail: `Cuenta con ${topPolypharmacy.count} medicamentos activos (${topPolypharmacy.dailyUnits.toFixed(
+                1
+              )} unidades/día). Verificar interacciones y calendario unificado de resurtido.`,
+              tone: topPolypharmacy.count >= 5 ? ('warning' as const) : ('positive' as const),
+            },
+          ]
+        : []),
+    ];
+
+    return { depletionSeries, urgencyBreakdown, sourceBreakdown, findings };
+  }, [enrichedItems, consolidatedGroups, kpis, targetCycleDays]);
+
+  const handleExportExcel = () => {
+    exportRowsToCsv(
+      `inventario_botiquin_${activeTenant?.code || 'asilo'}_${new Date()
+        .toISOString()
+        .slice(0, 10)}`,
+      [
+        'Estado Logístico',
+        'Habitación',
+        'Adulto Mayor',
+        'Medicamento',
+        'Dosis',
+        'Origen Abasto',
+        'Frecuencia',
+        'Consumo Diario',
+        'Existencia Actual',
+        'Unidad',
+        'Días Cobertura',
+        'Fecha Estimada Agotamiento',
+        'Acción Sugerida',
+        `Unidades p/ ${targetCycleDays}d`,
+        `Cajas p/ ${targetCycleDays}d`,
+      ],
+      sortedTableItems.map(({ med, forecast, roomNumber }) => [
+        URGENCY_META[forecast.urgency].label,
+        roomNumber,
+        med.residentName,
+        med.name,
+        med.dosage,
+        (med.supplySource || 'family') === 'family' ? 'Familiar' : 'Farmacia Asilo',
+        med.frequency,
+        forecast.effectiveDailyUnits,
+        med.stockCount,
+        med.unit,
+        forecast.daysRemaining ?? 'PRN',
+        formatShortDate(forecast.depletionDateMs),
+        formatReorderGuidance(forecast.reorderDateMs, forecast.urgency),
+        forecast.unitsNeededForCycle,
+        forecast.boxesNeededForCycle,
+      ])
+    );
+  };
 
   const openCreateModal = () => {
     setEditingMed(null);
@@ -482,8 +709,7 @@ export function MedicationInventoryPage() {
 
   return (
     <div className="space-y-6">
-      {/* Encabezado Logístico */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl font-extrabold text-ink tracking-tight">
             Inventario Logístico de Medicamentos y Botiquín
@@ -494,16 +720,15 @@ export function MedicationInventoryPage() {
           </p>
         </div>
 
-        {canEditMeds && residents.length > 0 && (
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="btn-primary shrink-0"
-          >
-            <Plus className="w-5 h-5" />
-            Alta en Inventario
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <DisplayModeToggle mode={displayMode} onChange={setDisplayMode} />
+          {canEditMeds && residents.length > 0 && (
+            <button type="button" onClick={openCreateModal} className="btn-primary shrink-0">
+              <Plus className="w-5 h-5" />
+              Alta en Inventario
+            </button>
+          )}
+        </div>
       </div>
 
       {feedback && (
@@ -526,12 +751,8 @@ export function MedicationInventoryPage() {
             <span className="text-xs font-bold">Resurtido Inmediato</span>
             <AlertTriangle className="w-4 h-4" />
           </div>
-          <p className="text-3xl font-extrabold text-terracotta-600 mt-1">
-            {kpis.urgentCount}
-          </p>
-          <p className="text-[11px] text-ink-muted mt-1">
-            Agotados o en margen crítico
-          </p>
+          <p className="text-3xl font-extrabold text-terracotta-600 mt-1">{kpis.urgentCount}</p>
+          <p className="text-[11px] text-ink-muted mt-1">Agotados o en margen crítico</p>
         </div>
 
         <div className="card-warm p-5">
@@ -540,9 +761,7 @@ export function MedicationInventoryPage() {
             <CalendarClock className="w-4 h-4" />
           </div>
           <p className="text-3xl font-extrabold text-ink mt-1">{kpis.next7DaysCount}</p>
-          <p className="text-[11px] text-ink-muted mt-1">
-            Tratamientos por programar compra
-          </p>
+          <p className="text-[11px] text-ink-muted mt-1">Tratamientos por programar compra</p>
         </div>
 
         <div className="card-warm p-5">
@@ -565,44 +784,48 @@ export function MedicationInventoryPage() {
             {kpis.totalBoxesForCycle}{' '}
             <span className="text-sm font-bold text-ink-muted">cajas</span>
           </p>
-          <p className="text-[11px] text-ink-muted mt-1">
-            Requerimiento estimado sin faltantes
-          </p>
+          <p className="text-[11px] text-ink-muted mt-1">Requerimiento estimado sin faltantes</p>
         </div>
       </div>
 
-      {/* Controles de Vista, Horizonte de Cobertura y Filtros */}
+      {/* Controles de Horizonte y Filtros */}
       <div className="card-warm p-4 space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          {/* Selector de Vista Logística */}
-          <div className="grid grid-cols-2 gap-1.5 bg-cream-100 p-1 rounded-2xl border border-cream-200">
-            <button
-              type="button"
-              onClick={() => setViewMode('by_patient')}
-              className={`min-h-[40px] px-4 rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 transition ${
-                viewMode === 'by_patient'
-                  ? 'bg-white text-ink shadow-xs'
-                  : 'text-ink-muted hover:text-ink'
-              }`}
-            >
-              <Users className="w-4 h-4 text-sage-700" />
-              Cronograma por Paciente ({filteredItems.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('consolidated')}
-              className={`min-h-[40px] px-4 rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 transition ${
-                viewMode === 'consolidated'
-                  ? 'bg-white text-ink shadow-xs'
-                  : 'text-ink-muted hover:text-ink'
-              }`}
-            >
-              <Boxes className="w-4 h-4 text-sage-700" />
-              Consolidado de Almacén ({consolidatedGroups.length})
-            </button>
-          </div>
+          {displayMode === 'cards' ? (
+            <div className="grid grid-cols-2 gap-1.5 bg-cream-100 p-1 rounded-2xl border border-cream-200">
+              <button
+                type="button"
+                onClick={() => setViewMode('by_patient')}
+                className={`min-h-[40px] px-4 rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 transition ${
+                  viewMode === 'by_patient'
+                    ? 'bg-white text-ink shadow-xs'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                <Users className="w-4 h-4 text-sage-700" />
+                Cronograma por Paciente ({filteredItems.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('consolidated')}
+                className={`min-h-[40px] px-4 rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 transition ${
+                  viewMode === 'consolidated'
+                    ? 'bg-white text-ink shadow-xs'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                <Boxes className="w-4 h-4 text-sage-700" />
+                Consolidado de Almacén ({consolidatedGroups.length})
+              </button>
+            </div>
+          ) : (
+            <div className="text-xs font-bold text-ink-muted">
+              {displayMode === 'table'
+                ? 'Sábana logística estilo hoja de cálculo · Ordena por columna o descarga CSV'
+                : 'Análisis predictivo de agotamiento en el tiempo y hallazgos de almacén'}
+            </div>
+          )}
 
-          {/* Selector de Horizonte de Proyección (15, 30, 60 días) */}
           <div className="flex items-center gap-2">
             <span className="text-xs font-bold text-ink-muted whitespace-nowrap">
               Calcular pedido para cubrir:
@@ -665,8 +888,8 @@ export function MedicationInventoryPage() {
         </div>
       </div>
 
-      {/* VISTA 1: CRONOGRAMA DE RESURTIDO POR ADULTO MAYOR */}
-      {viewMode === 'by_patient' && (
+      {/* MODO 1: TARJETAS (CARDS) */}
+      {displayMode === 'cards' && viewMode === 'by_patient' && (
         <div className="space-y-3.5">
           {filteredItems.length === 0 ? (
             <div className="card-warm p-10 text-center text-sm text-ink-muted">
@@ -678,7 +901,10 @@ export function MedicationInventoryPage() {
               const uMeta = URGENCY_META[forecast.urgency];
               const coveragePct =
                 forecast.daysRemaining != null
-                  ? Math.min(100, Math.max(4, Math.round((forecast.daysRemaining / targetCycleDays) * 100)))
+                  ? Math.min(
+                      100,
+                      Math.max(4, Math.round((forecast.daysRemaining / targetCycleDays) * 100))
+                    )
                   : 100;
 
               return (
@@ -687,10 +913,11 @@ export function MedicationInventoryPage() {
                   className="card-warm p-5 sm:p-6 flex flex-col gap-4 hover:border-sage-300 transition"
                 >
                   <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-                    {/* Identificación del medicamento y paciente */}
                     <div className="space-y-1.5 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className={`px-2.5 py-0.5 rounded-lg text-xs font-extrabold ${uMeta.badgeClass}`}>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-lg text-xs font-extrabold ${uMeta.badgeClass}`}
+                        >
                           {uMeta.label}
                         </span>
                         <span className="px-2.5 py-0.5 rounded-lg bg-cream-100 text-ink text-xs font-bold">
@@ -730,7 +957,6 @@ export function MedicationInventoryPage() {
                       </p>
                     </div>
 
-                    {/* Bloque numérico de Fechas Estimadas y Pedido Sugerido */}
                     <div className="grid grid-cols-3 gap-2.5 sm:gap-3 lg:min-w-[410px]">
                       <div className="p-3 rounded-2xl bg-cream-50 border border-cream-200">
                         <p className="text-[10px] font-bold uppercase tracking-wider text-ink-soft">
@@ -777,7 +1003,6 @@ export function MedicationInventoryPage() {
                     </div>
                   </div>
 
-                  {/* Barra visual de cobertura respecto al ciclo seleccionado */}
                   <div className="space-y-1">
                     <div className="w-full h-2.5 rounded-full bg-cream-100 overflow-hidden">
                       <div
@@ -795,7 +1020,6 @@ export function MedicationInventoryPage() {
                     </div>
                   </div>
 
-                  {/* Acciones Logísticas */}
                   {canEditMeds && (
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-cream-100">
                       <div className="flex flex-wrap gap-2">
@@ -835,8 +1059,7 @@ export function MedicationInventoryPage() {
         </div>
       )}
 
-      {/* VISTA 2: CONSOLIDADO DE ALMACÉN Y COMPRAS POR MEDICAMENTO */}
-      {viewMode === 'consolidated' && (
+      {displayMode === 'cards' && viewMode === 'consolidated' && (
         <div className="space-y-4">
           {consolidatedGroups.length === 0 ? (
             <div className="card-warm p-10 text-center text-sm text-ink-muted">
@@ -850,7 +1073,9 @@ export function MedicationInventoryPage() {
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className={`px-2.5 py-0.5 rounded-lg text-xs font-extrabold ${uMeta.badgeClass}`}>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-lg text-xs font-extrabold ${uMeta.badgeClass}`}
+                        >
                           {uMeta.label}
                         </span>
                         <span className="px-2.5 py-0.5 rounded-lg bg-sage-50 text-sage-800 text-xs font-bold">
@@ -898,7 +1123,6 @@ export function MedicationInventoryPage() {
                     </div>
                   </div>
 
-                  {/* Desglose de adultos mayores que consumen este medicamento */}
                   <div className="bg-cream-50/70 rounded-2xl border border-cream-200 divide-y divide-cream-200/80">
                     {group.items.map((it) => (
                       <div
@@ -940,6 +1164,218 @@ export function MedicationInventoryPage() {
         </div>
       )}
 
+      {/* MODO 2: LISTA TIPO EXCEL DE INVENTARIO Y RESURTIDO */}
+      {displayMode === 'table' && (
+        <ExcelTableCard
+          title="Sábana Logística de Inventario y Fechas de Resurtido"
+          subtitle="Vista compacta tipo Excel con proyección de días restantes, fecha de agotamiento y pedido sugerido."
+          rowCount={sortedTableItems.length}
+          onExportCsv={handleExportExcel}
+        >
+          <thead>
+            <tr>
+              <SortableHeader
+                label="Semáforo"
+                sortKey="urgency"
+                activeKey={sortKey}
+                direction={sortDir}
+                onSort={handleSort}
+              />
+              <SortableHeader
+                label="Residente / Hab."
+                sortKey="resident"
+                activeKey={sortKey}
+                direction={sortDir}
+                onSort={handleSort}
+              />
+              <SortableHeader
+                label="Medicamento"
+                sortKey="medication"
+                activeKey={sortKey}
+                direction={sortDir}
+                onSort={handleSort}
+              />
+              <SortableHeader
+                label="Consumo/Día"
+                sortKey="daily"
+                activeKey={sortKey}
+                direction={sortDir}
+                onSort={handleSort}
+                align="right"
+              />
+              <SortableHeader
+                label="Existencia"
+                sortKey="stock"
+                activeKey={sortKey}
+                direction={sortDir}
+                onSort={handleSort}
+                align="right"
+              />
+              <SortableHeader
+                label="Autonomía"
+                sortKey="days"
+                activeKey={sortKey}
+                direction={sortDir}
+                onSort={handleSort}
+                align="right"
+              />
+              <SortableHeader
+                label="Se Agota"
+                sortKey="depletion"
+                activeKey={sortKey}
+                direction={sortDir}
+                onSort={handleSort}
+              />
+              <SortableHeader
+                label={`Pedir (${targetCycleDays}d)`}
+                sortKey="order"
+                activeKey={sortKey}
+                direction={sortDir}
+                onSort={handleSort}
+                align="right"
+              />
+              {canEditMeds && (
+                <th className="px-3 py-2.5 bg-cream-100/90 border-b border-cream-200 font-extrabold text-[11px] uppercase tracking-wider text-ink text-right">
+                  Acciones
+                </th>
+              )}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-cream-200/80">
+            {sortedTableItems.map((item, idx) => {
+              const { med, forecast, roomNumber } = item;
+              const uMeta = URGENCY_META[forecast.urgency];
+              return (
+                <tr
+                  key={med.id}
+                  className={`hover:bg-sage-50/60 transition ${
+                    idx % 2 === 1 ? 'bg-cream-50/40' : 'bg-white'
+                  }`}
+                >
+                  <td className="px-3 py-2.5 border-r border-cream-100 whitespace-nowrap">
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${uMeta.badgeClass}`}
+                    >
+                      {uMeta.label}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-cream-100 whitespace-nowrap">
+                    <Link
+                      to={`/residents/${med.residentId}`}
+                      className="font-bold text-ink hover:text-sage-700 hover:underline"
+                    >
+                      {med.residentName}
+                    </Link>
+                    <span className="text-ink-muted ml-1">(Hab. {roomNumber})</span>
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-cream-100 whitespace-nowrap">
+                    <span className="font-extrabold text-ink">{med.name}</span>{' '}
+                    <span className="text-sage-700 font-bold">{med.dosage}</span>
+                    <span className="block text-[10px] text-ink-soft">
+                      {(med.supplySource || 'family') === 'family'
+                        ? 'Abasto Familiar'
+                        : 'Compra Asilo'}{' '}
+                      · {med.frequency}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-cream-100 text-right font-bold text-ink whitespace-nowrap">
+                    {forecast.effectiveDailyUnits} {med.unit}
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-cream-100 text-right font-extrabold text-ink whitespace-nowrap">
+                    {med.stockCount} {med.unit}
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-cream-100 text-right font-bold text-sage-800 whitespace-nowrap">
+                    {forecast.daysRemaining != null ? `${forecast.daysRemaining} d` : 'PRN'}
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-cream-100 whitespace-nowrap">
+                    <span className="font-bold text-ink block">
+                      {formatShortDate(forecast.depletionDateMs)}
+                    </span>
+                    <span className="text-[10px] font-bold text-terracotta-600">
+                      {formatReorderGuidance(forecast.reorderDateMs, forecast.urgency)}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-cream-100 text-right whitespace-nowrap">
+                    {forecast.unitsNeededForCycle > 0 ? (
+                      <>
+                        <span className="font-extrabold text-sage-900 block">
+                          +{forecast.unitsNeededForCycle} {med.unit}
+                        </span>
+                        <span className="text-[10px] text-ink-muted">
+                          ({forecast.boxesNeededForCycle} cajas)
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-sage-700 font-bold">Cubierto</span>
+                    )}
+                  </td>
+                  {canEditMeds && (
+                    <td className="px-3 py-2.5 text-right whitespace-nowrap space-x-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openRestockModal(item)}
+                        className="px-2.5 py-1 rounded-lg bg-sage-600 text-white text-[11px] font-bold hover:bg-sage-700"
+                      >
+                        + Stock
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleNotifyFamilyRestock(item)}
+                        className="px-2 py-1 rounded-lg bg-cream-100 text-ink text-[11px] font-bold hover:bg-cream-200"
+                        title="Solicitar resurtido a familiar"
+                      >
+                        Avisar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(med)}
+                        className="px-2 py-1 rounded-lg text-ink-muted hover:bg-cream-100 text-[11px] font-bold"
+                      >
+                        Editar
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              );
+            })}
+          </tbody>
+        </ExcelTableCard>
+      )}
+
+      {/* MODO 3: MÉTRICOS Y PROYECCIONES DE LOGÍSTICA EN EL TIEMPO */}
+      {displayMode === 'metrics' && (
+        <div className="space-y-5">
+          <TimelineProjectionChart
+            title="Curva Proyectada de Agotamiento de Tratamientos (Próximas 6 Semanas)"
+            subtitle="Cantidad de medicamentos que llegarán a existencia cero en cada semana si no se reabastecen."
+            points={logisticsAnalytics.depletionSeries}
+            unit="meds"
+            primaryLabel="Vencen esta semana"
+            projectedLabel="Agotamiento proyectado"
+          />
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <DistributionBarsCard
+              title="Estado de Cobertura del Botiquín"
+              subtitle="Distribución de tratamientos activos según autonomía restante."
+              items={logisticsAnalytics.urgencyBreakdown}
+              unit="meds"
+            />
+            <DistributionBarsCard
+              title="Origen Logístico de Abastecimiento"
+              subtitle="Proporción entre entrega por familiares y adquisición directa de la sede."
+              items={logisticsAnalytics.sourceBreakdown}
+              unit="meds"
+            />
+          </div>
+
+          <FindingsPanel
+            title="Hallazgos de Consumo y Proyecciones de Almacén"
+            findings={logisticsAnalytics.findings}
+          />
+        </div>
+      )}
+
       {/* MODAL DE ENTRADA DE CAJAS / CONTEO FÍSICO */}
       {restockTarget && canEditMeds && (
         <div className="fixed inset-0 z-50 bg-ink/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
@@ -973,8 +1409,9 @@ export function MedicationInventoryPage() {
                 )
               </p>
               <p className="text-sage-800 font-semibold">
-                Sugerencia para {targetCycleDays} días: +{restockTarget.forecast.unitsNeededForCycle}{' '}
-                {restockTarget.med.unit} ({restockTarget.forecast.boxesNeededForCycle} caja(s) de{' '}
+                Sugerencia para {targetCycleDays} días: +
+                {restockTarget.forecast.unitsNeededForCycle} {restockTarget.med.unit} (
+                {restockTarget.forecast.boxesNeededForCycle} caja(s) de{' '}
                 {restockTarget.forecast.unitsPerBox})
               </p>
             </div>

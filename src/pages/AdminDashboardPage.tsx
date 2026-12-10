@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Building2,
@@ -10,6 +10,14 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import {
+  DisplayModeToggle,
+  DistributionBarsCard,
+  ExcelTableCard,
+  FindingsPanel,
+  exportRowsToCsv,
+  useViewDisplayMode,
+} from '../components/DataViewPrimitives';
 import {
   createAdditionalTenantForAdmin,
   seedSampleClinicalData,
@@ -34,6 +42,7 @@ export function AdminDashboardPage() {
 
   const canEditAdmin = canEdit('admin');
 
+  const [displayMode, setDisplayMode] = useViewDisplayMode('admin_residences', 'cards');
   const [medications, setMedications] = useState<Medication[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [tab, setTab] = useState<'residences' | 'settings' | 'new_residence'>('residences');
@@ -142,9 +151,14 @@ export function AdminDashboardPage() {
     ? Math.min(100, Math.round((residents.length / activeTenant.capacity) * 100))
     : 0;
 
+  const totalGroupCapacity = useMemo(
+    () => tenants.reduce((s, t) => s + (t.capacity || 30), 0),
+    [tenants]
+  );
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sage-100 text-sage-800 text-xs font-bold mb-2">
             <ShieldCheck className="w-3.5 h-3.5" />
@@ -154,11 +168,12 @@ export function AdminDashboardPage() {
             {activeTenant?.name || 'Panel de Dirección'}
           </h2>
           <p className="text-sm text-ink-muted">
-            Residencia activa: <strong>{activeTenant?.code}</strong> · {tenants.length} residencia(s) habilitada(s)
+            Residencia activa: <strong>{activeTenant?.code}</strong> · {tenants.length}{' '}
+            residencia(s) habilitada(s)
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {canView('users') && (
             <Link to="/users" className="btn-primary text-xs">
               <KeyRound className="w-4 h-4" />
@@ -198,7 +213,9 @@ export function AdminDashboardPage() {
         <div className="card-warm p-5">
           <p className="text-xs font-semibold text-ink-muted">Residencias del Asilo</p>
           <p className="text-2xl font-extrabold text-ink mt-1">{tenants.length}</p>
-          <p className="text-xs text-ink-muted mt-1">Con selección interna</p>
+          <p className="text-xs text-ink-muted mt-1">
+            {totalGroupCapacity} plazas instaladas
+          </p>
         </div>
 
         <div className="card-warm p-5">
@@ -216,50 +233,56 @@ export function AdminDashboardPage() {
         </div>
       </div>
 
-      {/* Pestañas Internas de Dirección */}
-      <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={() => setTab('residences')}
-          className={`min-h-[44px] px-4 rounded-2xl text-xs font-extrabold flex items-center gap-2 transition ${
-            tab === 'residences'
-              ? 'bg-sage-600 text-white'
-              : 'bg-white border border-cream-200 text-ink'
-          }`}
-        >
-          <Building2 className="w-4 h-4" />
-          Seleccionar Residencia ({tenants.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('settings')}
-          className={`min-h-[44px] px-4 rounded-2xl text-xs font-extrabold flex items-center gap-2 transition ${
-            tab === 'settings'
-              ? 'bg-sage-600 text-white'
-              : 'bg-white border border-cream-200 text-ink'
-          }`}
-        >
-          <Settings className="w-4 h-4" />
-          Datos de Residencia Activa
-        </button>
-        {canEditAdmin && (
+      {/* Pestañas Internas de Dirección + Selector de Vista */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={() => setTab('new_residence')}
+            onClick={() => setTab('residences')}
             className={`min-h-[44px] px-4 rounded-2xl text-xs font-extrabold flex items-center gap-2 transition ${
-              tab === 'new_residence'
+              tab === 'residences'
                 ? 'bg-sage-600 text-white'
                 : 'bg-white border border-cream-200 text-ink'
             }`}
           >
-            <Plus className="w-4 h-4" />
-            Agregar Residencia
+            <Building2 className="w-4 h-4" />
+            Seleccionar Residencia ({tenants.length})
           </button>
+          <button
+            type="button"
+            onClick={() => setTab('settings')}
+            className={`min-h-[44px] px-4 rounded-2xl text-xs font-extrabold flex items-center gap-2 transition ${
+              tab === 'settings'
+                ? 'bg-sage-600 text-white'
+                : 'bg-white border border-cream-200 text-ink'
+            }`}
+          >
+            <Settings className="w-4 h-4" />
+            Datos de Residencia Activa
+          </button>
+          {canEditAdmin && (
+            <button
+              type="button"
+              onClick={() => setTab('new_residence')}
+              className={`min-h-[44px] px-4 rounded-2xl text-xs font-extrabold flex items-center gap-2 transition ${
+                tab === 'new_residence'
+                  ? 'bg-sage-600 text-white'
+                  : 'bg-white border border-cream-200 text-ink'
+              }`}
+            >
+              <Plus className="w-4 h-4" />
+              Agregar Residencia
+            </button>
+          )}
+        </div>
+
+        {tab === 'residences' && (
+          <DisplayModeToggle mode={displayMode} onChange={setDisplayMode} compact />
         )}
       </div>
 
-      {/* Selector visual interno de residencias */}
-      {tab === 'residences' && (
+      {/* Selector visual interno de residencias (Cards / Excel / Métricos) */}
+      {tab === 'residences' && displayMode === 'cards' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {tenants.map((t) => {
             const isSelected = t.id === activeTenantId;
@@ -300,6 +323,115 @@ export function AdminDashboardPage() {
               </button>
             );
           })}
+        </div>
+      )}
+
+      {tab === 'residences' && displayMode === 'table' && (
+        <ExcelTableCard
+          title="Catálogo de Residencias del Asilo"
+          subtitle="Haz clic en cualquier residencia para seleccionarla como activa."
+          rowCount={tenants.length}
+          onExportCsv={() =>
+            exportRowsToCsv(
+              'residencias_asilo',
+              ['Clave', 'Nombre Residencia', 'Dirección', 'Teléfono', 'Capacidad', 'Activa'],
+              tenants.map((t) => [
+                t.code,
+                t.name,
+                t.address,
+                t.phone,
+                t.capacity,
+                t.id === activeTenantId ? 'Sí' : 'No',
+              ])
+            )
+          }
+        >
+          <thead>
+            <tr className="bg-cream-100/90 border-b border-cream-200 text-[11px] font-extrabold uppercase text-ink">
+              <th className="px-3 py-2.5 border-r border-cream-200">Clave</th>
+              <th className="px-3 py-2.5 border-r border-cream-200">Residencia</th>
+              <th className="px-3 py-2.5 border-r border-cream-200">Dirección</th>
+              <th className="px-3 py-2.5 border-r border-cream-200">Teléfono</th>
+              <th className="px-3 py-2.5 border-r border-cream-200 text-right">Capacidad</th>
+              <th className="px-3 py-2.5 text-right">Selección</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-cream-200/80">
+            {tenants.map((t, idx) => {
+              const isSelected = t.id === activeTenantId;
+              return (
+                <tr
+                  key={t.id}
+                  onClick={() => selectTenant(t.id)}
+                  className={`cursor-pointer hover:bg-sage-50/70 ${
+                    isSelected
+                      ? 'bg-sage-50/50'
+                      : idx % 2 === 1
+                      ? 'bg-cream-50/40'
+                      : 'bg-white'
+                  }`}
+                >
+                  <td className="px-3 py-2.5 border-r border-cream-100 font-mono font-bold text-sage-800">
+                    {t.code}
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-cream-100 font-extrabold text-ink whitespace-nowrap">
+                    {t.name}
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-cream-100 text-ink-muted">
+                    {t.address}
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-cream-100 text-ink whitespace-nowrap">
+                    {t.phone}
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-cream-100 text-right font-bold text-ink">
+                    {t.capacity} camas
+                  </td>
+                  <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                    {isSelected ? (
+                      <span className="px-2.5 py-0.5 rounded-md bg-sage-600 text-white font-bold">
+                        Activa
+                      </span>
+                    ) : (
+                      <span className="text-sage-700 font-bold">Activar</span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </ExcelTableCard>
+      )}
+
+      {tab === 'residences' && displayMode === 'metrics' && (
+        <div className="space-y-5">
+          <DistributionBarsCard
+            title="Capacidad Instalada por Residencia"
+            subtitle="Distribución de camas habilitadas en el grupo residencial."
+            items={tenants.map((t) => ({
+              label: `${t.name} (${t.code})`,
+              value: t.capacity || 30,
+              tone: t.id === activeTenantId ? ('sage' as const) : ('amber' as const),
+            }))}
+            unit="camas"
+          />
+          <FindingsPanel
+            title="Hallazgos Ejecutivos de Dirección"
+            findings={[
+              {
+                title: `Ocupación en sede activa (${activeTenant?.code}): ${occupancyPct}%`,
+                detail: `${residents.length} residentes activos sobre una capacidad de ${
+                  activeTenant?.capacity || 32
+                } plazas.`,
+                tone: occupancyPct >= 90 ? 'warning' : 'positive',
+              },
+              {
+                title: `Capacidad global instalada: ${totalGroupCapacity} plazas en ${tenants.length} residencia(s)`,
+                detail:
+                  'Puedes habilitar nuevas sedes y asignar enfermeros de manera independiente sin requerir cuentas duplicadas.',
+                tone: 'projection',
+              },
+            ]}
+          />
         </div>
       )}
 

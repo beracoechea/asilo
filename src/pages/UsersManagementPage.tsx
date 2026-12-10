@@ -14,6 +14,18 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
+  DisplayModeToggle,
+  DistributionBarsCard,
+  ExcelTableCard,
+  FindingsPanel,
+  SortableHeader,
+  TimelineProjectionChart,
+  exportRowsToCsv,
+  useViewDisplayMode,
+  type FindingInsight,
+  type TimePointSeries,
+} from '../components/DataViewPrimitives';
+import {
   SUPER_ADMIN_EMAIL,
   createUserInviteInTenant,
   deleteUserInvite,
@@ -34,10 +46,13 @@ import {
 } from '../types';
 import { ROLE_LABELS } from '../utils/format';
 
+type UserSortKey = 'name' | 'role' | 'identity' | 'views' | 'edits' | 'status';
+
 export function UsersManagementPage() {
-  const { profile, tenants, activeTenant, canEdit } = useApp();
+  const { profile, tenants, activeTenant, residents, canEdit } = useApp();
   const canManageUsers = canEdit('users');
 
+  const [displayMode, setDisplayMode] = useViewDisplayMode('users_management', 'cards');
   const accessibleTenantIds = useMemo(() => tenants.map((t) => t.id), [tenants]);
 
   const [users, setUsers] = useState<AppUser[]>([]);
@@ -45,6 +60,18 @@ export function UsersManagementPage() {
   const [roleFilter, setRoleFilter] = useState<'all' | UserRole>('all');
   const [tenantFilter, setTenantFilter] = useState<string>('all');
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  const [sortKey, setSortKey] = useState<UserSortKey>('name');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+
+  const handleSort = (key: UserSortKey) => {
+    if (sortKey === key) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(key);
+      setSortDir('asc');
+    }
+  };
 
   // Modal de Alta o Edición de Usuario y Matriz de Permisos
   const [showModal, setShowModal] = useState(false);
@@ -101,7 +128,9 @@ export function UsersManagementPage() {
     setPhone(u.phone || '');
     setRole(u.role);
     setJobTitle(u.jobTitle || '');
-    setSelectedTenantIds(u.tenantIds?.length ? u.tenantIds : accessibleTenantIds.slice(0, 1));
+    setSelectedTenantIds(
+      u.tenantIds?.length ? u.tenantIds : accessibleTenantIds.slice(0, 1)
+    );
     setMatrix(getEffectivePermissions(u));
     setUserActive(u.active !== false);
     setShowModal(true);
@@ -198,9 +227,7 @@ export function UsersManagementPage() {
           jobTitle,
           authorUid: profile.uid,
         });
-        setFeedback(
-          `Usuario ${fullName} dado de alta con sus permisos personalizados.`
-        );
+        setFeedback(`Usuario ${fullName} dado de alta con sus permisos personalizados.`);
       }
       setShowModal(false);
     } catch (err) {
@@ -218,9 +245,130 @@ export function UsersManagementPage() {
     });
   }, [users, roleFilter, tenantFilter]);
 
+  const sortedUsers = useMemo(() => {
+    const factor = sortDir === 'asc' ? 1 : -1;
+    return [...filteredUsers].sort((a, b) => {
+      const effA = getEffectivePermissions(a);
+      const effB = getEffectivePermissions(b);
+      const viewsA = APP_MODULES_META.filter((m) => effA[m.key]?.view).length;
+      const viewsB = APP_MODULES_META.filter((m) => effB[m.key]?.view).length;
+      const editsA = APP_MODULES_META.filter((m) => effA[m.key]?.edit).length;
+      const editsB = APP_MODULES_META.filter((m) => effB[m.key]?.edit).length;
+
+      switch (sortKey) {
+        case 'name':
+          return factor * a.fullName.localeCompare(b.fullName);
+        case 'role':
+          return factor * a.role.localeCompare(b.role);
+        case 'identity':
+          return factor * (a.email || a.phone || '').localeCompare(b.email || b.phone || '');
+        case 'views':
+          return factor * (viewsA - viewsB);
+        case 'edits':
+          return factor * (editsA - editsB);
+        case 'status':
+          return factor * (Number(a.active) - Number(b.active));
+      }
+    });
+  }, [filteredUsers, sortKey, sortDir]);
+
+  const metricsData = useMemo(() => {
+    const activeStaffCount = users.filter((u) => u.active && u.role === 'staff').length;
+    const activeAdminCount = users.filter((u) => u.active && u.role === 'admin').length;
+    const activeFamilyCount = users.filter((u) => u.active && u.role === 'family').length;
+
+    // Serie: personal activo actual vs requerido proyectado según ocupación (meta OMS/geriátrica ~1 enfermero cada 6 residentes)
+    const recommendedStaff = Math.max(2, Math.ceil(residents.length / 6));
+    const series: TimePointSeries[] = [
+      { label: 'Admins', value: activeAdminCount, projected: false },
+      { label: 'Enfermería', value: activeStaffCount, projected: false },
+      { label: 'Familiares', value: activeFamilyCount, projected: false },
+      { label: 'Pre-autoriz.', value: invites.length, projected: true, hint: 'Por activar' },
+      {
+        label: 'Meta Enferm.',
+        value: recommendedStaff,
+        projected: true,
+        hint: '1 c/6 res.',
+      },
+    ];
+
+    const moduleCoverage = APP_MODULES_META.slice(0, 6).map((m) => {
+      const editorsCount = users.filter(
+        (u) => u.active && u.role !== 'family' && getEffectivePermissions(u)[m.key]?.edit
+      ).length;
+      return {
+        label: m.label,
+        value: editorsCount,
+        helper: 'con Edición',
+        tone: editorsCount === 0 ? ('terracotta' as const) : ('sage' as const),
+      };
+    });
+
+    const findings: FindingInsight[] = [
+      {
+        title: `Relación operativa: ${residents.length} residente(s) / ${Math.max(
+          1,
+          activeStaffCount
+        )} enfermero(s)`,
+        detail:
+          activeStaffCount < recommendedStaff
+            ? `Se sugiere contar con al menos ${recommendedStaff} colaboradores operativos para cubrir los 3 turnos.`
+            : 'Plantilla operativa de enfermería alineada al censo actual.',
+        tone: activeStaffCount < recommendedStaff ? 'warning' : 'positive',
+      },
+      {
+        title:
+          invites.length > 0
+            ? `${invites.length} acceso(s) pre-autorizados pendientes de primer inicio de sesión`
+            : 'Sin invitaciones rezagadas',
+        detail:
+          invites.length > 0
+            ? 'Al ingresar con su correo Google o celular SMS reclamarán automáticamente sus permisos configurados.'
+            : 'Todos los usuarios dados de alta ya activaron su cuenta.',
+        tone: invites.length > 0 ? 'projection' : 'positive',
+      },
+    ];
+
+    return { series, moduleCoverage, findings };
+  }, [users, invites, residents]);
+
+  const handleExportExcel = () => {
+    exportRowsToCsv(
+      `usuarios_permisos_${new Date().toISOString().slice(0, 10)}`,
+      [
+        'Nombre Completo',
+        'Rol',
+        'Cargo',
+        'Correo / Teléfono',
+        'Residencias Asignadas',
+        'Vistas con Ver',
+        'Vistas con Editar',
+        'Estado',
+      ],
+      sortedUsers.map((u) => {
+        const eff = getEffectivePermissions(u);
+        const viewCount = APP_MODULES_META.filter((m) => eff[m.key]?.view).length;
+        const editCount = APP_MODULES_META.filter((m) => eff[m.key]?.edit).length;
+        const assignedNames = (u.tenantIds || [])
+          .map((tid) => tenants.find((t) => t.id === tid)?.name || tid)
+          .join('; ');
+        return [
+          u.fullName,
+          ROLE_LABELS[u.role],
+          u.jobTitle || '',
+          u.email || u.phone || '',
+          assignedNames,
+          viewCount,
+          editCount,
+          u.active ? 'Activo' : 'Suspendido',
+        ];
+      })
+    );
+  };
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sage-100 text-sage-800 text-xs font-bold mb-2">
             <KeyRound className="w-3.5 h-3.5" />
@@ -235,12 +383,15 @@ export function UsersManagementPage() {
           </p>
         </div>
 
-        {canManageUsers && (
-          <button type="button" onClick={openCreateModal} className="btn-primary shrink-0">
-            <UserPlus className="w-5 h-5" />
-            Dar de Alta Usuario
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <DisplayModeToggle mode={displayMode} onChange={setDisplayMode} />
+          {canManageUsers && (
+            <button type="button" onClick={openCreateModal} className="btn-primary shrink-0">
+              <UserPlus className="w-5 h-5" />
+              Dar de Alta Usuario
+            </button>
+          )}
+        </div>
       </div>
 
       {feedback && (
@@ -292,7 +443,7 @@ export function UsersManagementPage() {
       </div>
 
       {/* Invitaciones Pre-autorizadas Pendientes */}
-      {invites.length > 0 && (
+      {invites.length > 0 && displayMode !== 'metrics' && (
         <div className="card-warm p-5 space-y-3 border-amber-200 bg-amber-50/30">
           <p className="text-xs font-extrabold uppercase tracking-wider text-amber-900">
             Accesos Autorizados en Espera de Primer Ingreso ({invites.length})
@@ -334,73 +485,235 @@ export function UsersManagementPage() {
         </div>
       )}
 
-      {/* Directorio de Usuarios y Resumen de Permisos */}
-      <div className="space-y-3">
-        {filteredUsers.map((u) => {
-          const eff = getEffectivePermissions(u);
-          const isMaster = u.email?.toLowerCase() === SUPER_ADMIN_EMAIL;
-          const viewCount = APP_MODULES_META.filter((m) => eff[m.key]?.view).length;
-          const editCount = APP_MODULES_META.filter((m) => eff[m.key]?.edit).length;
-          const assignedNames = (u.tenantIds || [])
-            .map((tid) => tenants.find((t) => t.id === tid)?.name || tid)
-            .join(', ');
+      {/* MODO 1: TARJETAS */}
+      {displayMode === 'cards' && (
+        <div className="space-y-3">
+          {filteredUsers.map((u) => {
+            const eff = getEffectivePermissions(u);
+            const isMaster = u.email?.toLowerCase() === SUPER_ADMIN_EMAIL;
+            const viewCount = APP_MODULES_META.filter((m) => eff[m.key]?.view).length;
+            const editCount = APP_MODULES_META.filter((m) => eff[m.key]?.edit).length;
+            const assignedNames = (u.tenantIds || [])
+              .map((tid) => tenants.find((t) => t.id === tid)?.name || tid)
+              .join(', ');
 
-          return (
-            <div
-              key={u.uid}
-              className="card-warm p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-            >
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-base font-extrabold text-ink">{u.fullName}</h3>
-                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-sage-100 text-sage-800">
-                    {ROLE_LABELS[u.role]}
-                  </span>
-                  {isMaster && (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900">
-                      <ShieldCheck className="w-3 h-3" /> Super Admin
+            return (
+              <div
+                key={u.uid}
+                className="card-warm p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-base font-extrabold text-ink">{u.fullName}</h3>
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-sage-100 text-sage-800">
+                      {ROLE_LABELS[u.role]}
                     </span>
-                  )}
-                  {!u.active && (
-                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-terracotta-50 text-terracotta-700">
-                      Inactivo
+                    {isMaster && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900">
+                        <ShieldCheck className="w-3 h-3" /> Super Admin
+                      </span>
+                    )}
+                    {!u.active && (
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-terracotta-50 text-terracotta-700">
+                        Inactivo
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="text-xs text-ink-muted">
+                    {u.email || u.phone || 'Usuario verificado'}
+                    {u.email && u.phone ? ` · ${u.phone}` : ''}
+                    {u.jobTitle ? ` · ${u.jobTitle}` : ''}
+                  </p>
+
+                  <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">
+                    <span className="inline-flex items-center gap-1 text-ink font-semibold">
+                      <Building2 className="w-3.5 h-3.5 text-sage-600" />
+                      Residencias: {assignedNames || 'Principal'}
                     </span>
-                  )}
+                    {u.role !== 'family' && (
+                      <span className="text-ink-muted">
+                        • <strong>{viewCount}</strong> vistas habilitadas (
+                        <strong>{editCount}</strong> con edición)
+                      </span>
+                    )}
+                  </div>
                 </div>
 
-                <p className="text-xs text-ink-muted">
-                  {u.email || u.phone || 'Usuario verificado'}
-                  {u.email && u.phone ? ` · ${u.phone}` : ''}
-                  {u.jobTitle ? ` · ${u.jobTitle}` : ''}
-                </p>
-
-                <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">
-                  <span className="inline-flex items-center gap-1 text-ink font-semibold">
-                    <Building2 className="w-3.5 h-3.5 text-sage-600" />
-                    Residencias: {assignedNames || 'Principal'}
-                  </span>
-                  {u.role !== 'family' && (
-                    <span className="text-ink-muted">
-                      • <strong>{viewCount}</strong> vistas habilitadas (<strong>{editCount}</strong> con edición)
-                    </span>
-                  )}
-                </div>
+                {canManageUsers && !isMaster && (
+                  <button
+                    type="button"
+                    onClick={() => openEditUserModal(u)}
+                    className="btn-secondary !min-h-[42px] !py-2 !px-4 text-xs shrink-0 self-start lg:self-center"
+                  >
+                    <Edit3 className="w-4 h-4 text-sage-700" />
+                    Configurar Permisos y Residencias
+                  </button>
+                )}
               </div>
+            );
+          })}
+        </div>
+      )}
 
-              {canManageUsers && !isMaster && (
-                <button
-                  type="button"
-                  onClick={() => openEditUserModal(u)}
-                  className="btn-secondary !min-h-[42px] !py-2 !px-4 text-xs shrink-0 self-start lg:self-center"
-                >
-                  <Edit3 className="w-4 h-4 text-sage-700" />
-                  Configurar Permisos y Residencias
-                </button>
+      {/* MODO 2: LISTA TIPO EXCEL */}
+      {displayMode === 'table' && (
+        <ExcelTableCard
+          title="Matriz General de Usuarios, Residencias y Permisos"
+          subtitle="Vista compacta tipo Excel con conteo de módulos de lectura y edición."
+          rowCount={sortedUsers.length}
+          onExportCsv={handleExportExcel}
+        >
+          <thead>
+            <tr>
+              <SortableHeader
+                label="Nombre"
+                sortKey="name"
+                activeKey={sortKey}
+                direction={sortDir}
+                onSort={handleSort}
+              />
+              <SortableHeader
+                label="Rol / Cargo"
+                sortKey="role"
+                activeKey={sortKey}
+                direction={sortDir}
+                onSort={handleSort}
+              />
+              <SortableHeader
+                label="Identificador"
+                sortKey="identity"
+                activeKey={sortKey}
+                direction={sortDir}
+                onSort={handleSort}
+              />
+              <th className="px-3 py-2.5 bg-cream-100/90 border-b border-r border-cream-200 font-extrabold text-[11px] uppercase tracking-wider text-ink">
+                Residencias
+              </th>
+              <SortableHeader
+                label="Ver"
+                sortKey="views"
+                activeKey={sortKey}
+                direction={sortDir}
+                onSort={handleSort}
+                align="center"
+              />
+              <SortableHeader
+                label="Editar"
+                sortKey="edits"
+                activeKey={sortKey}
+                direction={sortDir}
+                onSort={handleSort}
+                align="center"
+              />
+              <SortableHeader
+                label="Estatus"
+                sortKey="status"
+                activeKey={sortKey}
+                direction={sortDir}
+                onSort={handleSort}
+              />
+              {canManageUsers && (
+                <th className="px-3 py-2.5 bg-cream-100/90 border-b border-cream-200 font-extrabold text-[11px] uppercase tracking-wider text-ink text-right">
+                  Acción
+                </th>
               )}
-            </div>
-          );
-        })}
-      </div>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-cream-200/80">
+            {sortedUsers.map((u, idx) => {
+              const eff = getEffectivePermissions(u);
+              const isMaster = u.email?.toLowerCase() === SUPER_ADMIN_EMAIL;
+              const viewCount = APP_MODULES_META.filter((m) => eff[m.key]?.view).length;
+              const editCount = APP_MODULES_META.filter((m) => eff[m.key]?.edit).length;
+              const assignedNames = (u.tenantIds || [])
+                .map((tid) => tenants.find((t) => t.id === tid)?.code || tid)
+                .join(', ');
+
+              return (
+                <tr
+                  key={u.uid}
+                  className={idx % 2 === 1 ? 'bg-cream-50/40' : 'bg-white'}
+                >
+                  <td className="px-3 py-2.5 border-r border-cream-100 font-extrabold text-ink whitespace-nowrap">
+                    {u.fullName}
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-cream-100 whitespace-nowrap">
+                    <span className="font-bold text-sage-800">{ROLE_LABELS[u.role]}</span>
+                    {u.jobTitle && (
+                      <span className="block text-[10px] text-ink-muted">
+                        {u.jobTitle}
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-cream-100 text-ink-muted whitespace-nowrap">
+                    {u.email || u.phone}
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-cream-100 font-semibold text-ink whitespace-nowrap">
+                    {assignedNames || 'PRINCIPAL'}
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-cream-100 text-center font-bold text-ink">
+                    {viewCount}/11
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-cream-100 text-center font-bold text-sage-800">
+                    {u.role === 'family' ? '0' : `${editCount}/11`}
+                  </td>
+                  <td className="px-3 py-2.5 border-r border-cream-100 whitespace-nowrap">
+                    <span
+                      className={`px-2 py-0.5 rounded-md font-bold ${
+                        u.active
+                          ? 'bg-sage-100 text-sage-800'
+                          : 'bg-terracotta-50 text-terracotta-700'
+                      }`}
+                    >
+                      {u.active ? 'Activo' : 'Suspendido'}
+                    </span>
+                  </td>
+                  {canManageUsers && (
+                    <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                      {!isMaster ? (
+                        <button
+                          type="button"
+                          onClick={() => openEditUserModal(u)}
+                          className="px-2.5 py-1 rounded-lg bg-cream-100 text-ink font-bold hover:bg-cream-200"
+                        >
+                          Permisos
+                        </button>
+                      ) : (
+                        <span className="text-[10px] font-bold text-amber-800">
+                          Super Admin
+                        </span>
+                      )}
+                    </td>
+                  )}
+                </tr>
+              );
+            })}
+          </tbody>
+        </ExcelTableCard>
+      )}
+
+      {/* MODO 3: MÉTRICOS Y PROYECCIÓN DE PLANTILLA */}
+      {displayMode === 'metrics' && (
+        <div className="space-y-5">
+          <TimelineProjectionChart
+            title="Estructura de Usuarios Activos vs Meta Operativa"
+            subtitle="Comparativa entre cuentas activas, invitaciones por reclamar y dotación recomendada de enfermería."
+            points={metricsData.series}
+            unit="usuarios"
+          />
+          <DistributionBarsCard
+            title="Cobertura de Responsables con Permiso de Edición"
+            subtitle="Cantidad de colaboradores autorizados para registrar cambios en cada módulo crítico."
+            items={metricsData.moduleCoverage}
+            unit="usuarios"
+          />
+          <FindingsPanel
+            title="Hallazgos de Gobernanza y Plantilla"
+            findings={metricsData.findings}
+          />
+        </div>
+      )}
 
       {/* Modal de Creación / Edición con Matriz Ver y Editar por Ventana */}
       {showModal && (
@@ -433,7 +746,9 @@ export function UsersManagementPage() {
                     type="button"
                     onClick={() => setInviteMethod('google')}
                     className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition ${
-                      inviteMethod === 'google' ? 'bg-white text-ink shadow-xs' : 'text-ink-muted'
+                      inviteMethod === 'google'
+                        ? 'bg-white text-ink shadow-xs'
+                        : 'text-ink-muted'
                     }`}
                   >
                     <Mail className="w-3.5 h-3.5 text-sage-700" />
@@ -443,7 +758,9 @@ export function UsersManagementPage() {
                     type="button"
                     onClick={() => setInviteMethod('phone')}
                     className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition ${
-                      inviteMethod === 'phone' ? 'bg-white text-ink shadow-xs' : 'text-ink-muted'
+                      inviteMethod === 'phone'
+                        ? 'bg-white text-ink shadow-xs'
+                        : 'text-ink-muted'
                     }`}
                   >
                     <Smartphone className="w-3.5 h-3.5 text-sage-700" />
@@ -542,7 +859,6 @@ export function UsersManagementPage() {
                 </div>
               </div>
 
-              {/* Selección de Residencias asignadas */}
               <div className="p-4 rounded-2xl bg-cream-50 border border-cream-200 space-y-2.5">
                 <label className="text-xs font-extrabold uppercase tracking-wider text-ink block">
                   Residencias Asignadas ({selectedTenantIds.length})
@@ -574,7 +890,6 @@ export function UsersManagementPage() {
                 </div>
               </div>
 
-              {/* Matriz Granular de Permisos por Ventana: VER y EDITAR */}
               {role !== 'family' ? (
                 <div className="border border-cream-200 rounded-2xl overflow-hidden">
                   <div className="bg-cream-100 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
