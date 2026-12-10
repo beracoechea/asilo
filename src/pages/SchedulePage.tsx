@@ -234,11 +234,6 @@ export function SchedulePage() {
   return (
     <div className="space-y-6">
       <PageHeaderWithViewToggle
-        title="Agenda de Citas y Visitas"
-        subtitle={
-          activeTenant?.settings?.visitingHours ||
-          'Consultas geriátricas, terapias y visitas familiares.'
-        }
         mode={displayMode}
         onModeChange={setDisplayMode}
         actions={

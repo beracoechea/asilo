@@ -951,8 +951,6 @@ export function MedicationInventoryPage() {
   return (
     <div className="space-y-6">
       <PageHeaderWithViewToggle
-        title="Inventario · Medicamentos, Higiene y Botiquín"
-        subtitle={`${activeTenant?.name ? `${activeTenant.name} · ` : ''}Medicamentos e insumos de higiene por adulto mayor, con proyección de agotamiento y una sola lista de resurtido al familiar.`}
         mode={displayMode}
         onModeChange={setDisplayMode}
         actions={

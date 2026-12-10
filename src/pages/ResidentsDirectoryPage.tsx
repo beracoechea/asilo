@@ -110,9 +110,6 @@ export function ResidentsDirectoryPage() {
     });
   }, [filteredResidents, sortKey, sortDir]);
 
-  const activeCount = residents.filter((r) => r.status === 'active').length;
-  const hospitalizedCount = residents.filter((r) => r.status === 'hospitalized').length;
-
   // Métricos, distribuciones y proyecciones en el tiempo
   const metricsData = useMemo(() => {
     const capacity = activeTenant?.capacity || 32;
@@ -319,10 +316,6 @@ export function ResidentsDirectoryPage() {
   return (
     <div className="space-y-6">
       <PageHeaderWithViewToggle
-        title="Directorio de Adultos Mayores"
-        subtitle={`${activeTenant?.name ? `${activeTenant.name} · ` : ''}${activeCount} residentes activos${
-          hospitalizedCount > 0 ? ` · ${hospitalizedCount} en hospitalización` : ''
-        }`}
         mode={displayMode}
         onModeChange={setDisplayMode}
         actions={

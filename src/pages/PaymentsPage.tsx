@@ -284,16 +284,6 @@ export function PaymentsPage() {
   return (
     <div className="space-y-6">
       <PageHeaderWithViewToggle
-        title={
-          isFamily ? 'Estado de Cuenta y Comprobantes' : 'Módulo de Pagos y Mensualidades'
-        }
-        subtitle={
-          isFamily
-            ? `Consulta de mensualidades y recibos digitales de ${
-                selectedResident?.fullName || 'tu familiar'
-              }.`
-            : 'Control administrativo de colegiaturas residenciales, folios y liquidaciones.'
-        }
         mode={displayMode}
         onModeChange={setDisplayMode}
         actions={

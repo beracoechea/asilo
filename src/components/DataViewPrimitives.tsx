@@ -1,4 +1,11 @@
-import React, { useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -14,6 +21,51 @@ import {
 
 export type ViewDisplayMode = 'cards' | 'table' | 'metrics';
 
+type HeaderViewModeSlot = {
+  mode: ViewDisplayMode;
+  onChange: (next: ViewDisplayMode) => void;
+} | null;
+
+interface HeaderViewModeContextValue {
+  slot: HeaderViewModeSlot;
+  setSlot: (next: HeaderViewModeSlot) => void;
+}
+
+const HeaderViewModeContext = createContext<HeaderViewModeContextValue | null>(null);
+
+export function HeaderViewModeProvider({ children }: { children: React.ReactNode }) {
+  const [slot, setSlotState] = useState<HeaderViewModeSlot>(null);
+  const setSlot = useCallback((next: HeaderViewModeSlot) => {
+    setSlotState(next);
+  }, []);
+  const value = useMemo(() => ({ slot, setSlot }), [slot, setSlot]);
+  return (
+    <HeaderViewModeContext.Provider value={value}>{children}</HeaderViewModeContext.Provider>
+  );
+}
+
+export function useHeaderViewModeSlot() {
+  return useContext(HeaderViewModeContext)?.slot ?? null;
+}
+
+/** Publica el interruptor de vistas de la página activa en el header global */
+export function useRegisterHeaderViewMode(
+  mode: ViewDisplayMode,
+  onChange: (next: ViewDisplayMode) => void
+) {
+  const ctx = useContext(HeaderViewModeContext);
+
+  useEffect(() => {
+    if (!ctx) return;
+    ctx.setSlot({ mode, onChange });
+  }, [ctx, mode, onChange]);
+
+  useEffect(() => {
+    if (!ctx) return;
+    return () => ctx.setSlot(null);
+  }, [ctx]);
+}
+
 export function useViewDisplayMode(
   storageKey: string,
   defaultMode: ViewDisplayMode = 'table'
@@ -28,14 +80,17 @@ export function useViewDisplayMode(
     return defaultMode;
   });
 
-  const setMode = (next: ViewDisplayMode) => {
-    setModeState(next);
-    try {
-      window.localStorage.setItem(fullKey, next);
-    } catch {
-      // Ignore storage quota errors
-    }
-  };
+  const setMode = useCallback(
+    (next: ViewDisplayMode) => {
+      setModeState(next);
+      try {
+        window.localStorage.setItem(fullKey, next);
+      } catch {
+        // Ignore storage quota errors
+      }
+    },
+    [fullKey]
+  );
 
   return [mode, setMode];
 }
@@ -43,11 +98,13 @@ export function useViewDisplayMode(
 export function DisplayModeToggle({
   mode,
   onChange,
+  density = 'default',
 }: {
   mode: ViewDisplayMode;
   onChange: (next: ViewDisplayMode) => void;
   /** @deprecated Ya no se usa texto; se mantiene por compatibilidad de llamadas existentes */
   compact?: boolean;
+  density?: 'default' | 'header';
 }) {
   const options: Array<{
     key: ViewDisplayMode;
@@ -59,11 +116,17 @@ export function DisplayModeToggle({
     { key: 'metrics', label: 'Métricos y proyecciones', icon: TrendingUp },
   ];
 
+  const isHeader = density === 'header';
+
   return (
     <div
       role="tablist"
       aria-label="Modo de visualización"
-      className="inline-flex items-center bg-cream-100 p-1 rounded-2xl border border-cream-200 gap-0.5 shrink-0 h-11"
+      className={`inline-flex items-center gap-0.5 shrink-0 ${
+        isHeader
+          ? 'bg-white p-0.5 rounded-2xl border border-cream-200 h-11'
+          : 'bg-cream-100 p-1 rounded-2xl border border-cream-200 h-11'
+      }`}
     >
       {options.map((opt) => {
         const Icon = opt.icon;
@@ -77,10 +140,12 @@ export function DisplayModeToggle({
             aria-label={opt.label}
             title={opt.label}
             onClick={() => onChange(opt.key)}
-            className={`w-10 h-9 rounded-xl flex items-center justify-center transition ${
+            className={`${
+              isHeader ? 'w-9 h-9' : 'w-10 h-9'
+            } rounded-xl flex items-center justify-center transition ${
               active
                 ? 'bg-sage-600 text-white shadow-xs'
-                : 'text-ink-muted hover:text-ink hover:bg-white/70'
+                : 'text-ink-muted hover:text-ink hover:bg-cream-100'
             }`}
           >
             <Icon className="w-4 h-4" />
@@ -91,45 +156,29 @@ export function DisplayModeToggle({
   );
 }
 
-/** Contenedor fijo para el interruptor de vistas: siempre a la derecha del encabezado de página */
+/**
+ * Registra el toggle de vistas en el header global.
+ * Solo renderiza la barra de acciones (sin títulos de página).
+ */
 export function PageHeaderWithViewToggle({
-  title,
-  subtitle,
   mode,
   onModeChange,
   actions,
 }: {
-  title: React.ReactNode;
+  /** @deprecated Los títulos se omiten a propósito para limpiar la vista */
+  title?: React.ReactNode;
+  /** @deprecated Los subtítulos se omiten a propósito para limpiar la vista */
   subtitle?: React.ReactNode;
   mode: ViewDisplayMode;
   onModeChange: (next: ViewDisplayMode) => void;
   actions?: React.ReactNode;
 }) {
+  useRegisterHeaderViewMode(mode, onModeChange);
+
+  if (!actions) return null;
+
   return (
-    <div className="flex flex-col gap-3 sm:gap-4">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          {typeof title === 'string' ? (
-            <h2 className="text-2xl font-extrabold text-ink tracking-tight">{title}</h2>
-          ) : (
-            title
-          )}
-          {subtitle ? (
-            typeof subtitle === 'string' ? (
-              <p className="text-sm text-ink-muted mt-0.5">{subtitle}</p>
-            ) : (
-              subtitle
-            )
-          ) : null}
-        </div>
-        <div className="pt-0.5 shrink-0">
-          <DisplayModeToggle mode={mode} onChange={onModeChange} />
-        </div>
-      </div>
-      {actions ? (
-        <div className="flex flex-wrap items-center justify-end gap-2.5">{actions}</div>
-      ) : null}
-    </div>
+    <div className="flex flex-wrap items-center justify-end gap-2.5 min-h-0">{actions}</div>
   );
 }
 

@@ -279,8 +279,6 @@ export function NotificationsPage() {
   return (
     <div className="space-y-6">
       <PageHeaderWithViewToggle
-        title="Centro de Notificaciones y Alertas"
-        subtitle="Avisos en tiempo real y Push Notifications (FCM) aislados por residencia y rol."
         mode={displayMode}
         onModeChange={setDisplayMode}
         actions={

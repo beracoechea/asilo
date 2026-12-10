@@ -227,8 +227,6 @@ export function ShiftHandoffPage() {
   return (
     <div className="space-y-6">
       <PageHeaderWithViewToggle
-        title="Entrega y Recepción de Turno"
-        subtitle="Continuidad clínica de enfermería entre turnos matutino, vespertino y nocturno."
         mode={displayMode}
         onModeChange={setDisplayMode}
         actions={

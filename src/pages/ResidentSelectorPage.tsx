@@ -9,9 +9,9 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
-  DisplayModeToggle,
   DistributionBarsCard,
   ExcelTableCard,
+  useRegisterHeaderViewMode,
   useViewDisplayMode,
 } from '../components/DataViewPrimitives';
 import { MOBILITY_LABELS, calculateAge, getInitials } from '../utils/format';
@@ -21,6 +21,7 @@ export function ResidentSelectorPage() {
     useApp();
   const navigate = useNavigate();
   const [displayMode, setDisplayMode] = useViewDisplayMode('family_selector', 'cards');
+  useRegisterHeaderViewMode(displayMode, setDisplayMode);
 
   const handlePick = (residentId: string) => {
     selectResident(residentId);
@@ -29,25 +30,17 @@ export function ResidentSelectorPage() {
 
   return (
     <div className="max-w-3xl mx-auto py-4 space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sage-100 text-sage-800 text-xs font-bold mb-3">
-            <HeartHandshake className="w-3.5 h-3.5" />
-            Acceso Familiar Protegido
-          </span>
-          <h2 className="text-2xl sm:text-3xl font-extrabold text-ink tracking-tight">
-            Hola, {profile?.fullName.split(' ')[0]}
-          </h2>
-          <p className="text-sm sm:text-base text-ink-muted mt-1">
-            Selecciona al adulto mayor del que deseas consultar su bienestar diario, signos vitales y avisos.
-          </p>
-        </div>
-
-        {residents.length > 1 && (
-          <div className="pt-0.5 shrink-0">
-            <DisplayModeToggle mode={displayMode} onChange={setDisplayMode} />
-          </div>
-        )}
+      <div>
+        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sage-100 text-sage-800 text-xs font-bold mb-3">
+          <HeartHandshake className="w-3.5 h-3.5" />
+          Acceso Familiar Protegido
+        </span>
+        <h2 className="text-2xl sm:text-3xl font-extrabold text-ink tracking-tight">
+          Hola, {profile?.fullName.split(' ')[0]}
+        </h2>
+        <p className="text-sm sm:text-base text-ink-muted mt-1">
+          Selecciona al adulto mayor del que deseas consultar su bienestar diario, signos vitales y avisos.
+        </p>
       </div>
 
       {residents.length === 0 ? (

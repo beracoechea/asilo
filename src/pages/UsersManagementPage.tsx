@@ -4,7 +4,6 @@ import {
   Check,
   Edit3,
   Eye,
-  KeyRound,
   Mail,
   ShieldCheck,
   Smartphone,
@@ -369,23 +368,6 @@ export function UsersManagementPage() {
   return (
     <div className="space-y-6">
       <PageHeaderWithViewToggle
-        title={
-          <div>
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sage-100 text-sage-800 text-xs font-bold mb-2">
-              <KeyRound className="w-3.5 h-3.5" />
-              Control Independiente de Accesos
-            </span>
-            <h2 className="text-2xl font-extrabold text-ink tracking-tight">
-              Gestión de Usuarios y Permisos por Vista
-            </h2>
-          </div>
-        }
-        subtitle={
-          <>
-            Asigna qué residencias y qué ventanas puede <strong>Ver</strong> o{' '}
-            <strong>Editar</strong> cada enfermero o colaborador.
-          </>
-        }
         mode={displayMode}
         onModeChange={setDisplayMode}
         actions={

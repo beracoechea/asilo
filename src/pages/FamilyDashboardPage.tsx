@@ -17,11 +17,11 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
-  DisplayModeToggle,
   DistributionBarsCard,
   ExcelTableCard,
   FindingsPanel,
   exportRowsToCsv,
+  useRegisterHeaderViewMode,
   useViewDisplayMode,
 } from '../components/DataViewPrimitives';
 import { ResidentStatsPanel } from '../components/ResidentStatsPanel';
@@ -66,6 +66,7 @@ export function FamilyDashboardPage() {
   const navigate = useNavigate();
 
   const [displayMode, setDisplayMode] = useViewDisplayMode('family_dashboard', 'table');
+  useRegisterHeaderViewMode(displayMode, setDisplayMode);
   const [vitals, setVitals] = useState<VitalRecord[]>([]);
   const [medications, setMedications] = useState<Medication[]>([]);
   const [notes, setNotes] = useState<DailyNote[]>([]);
@@ -186,26 +187,23 @@ export function FamilyDashboardPage() {
             </div>
           </div>
 
-          <div className="flex flex-col items-end gap-2 shrink-0">
-            <DisplayModeToggle mode={displayMode} onChange={setDisplayMode} />
-            <div className="flex flex-wrap justify-end gap-2">
-              {activeTenant?.phone && (
-                <a href={`tel:${activeTenant.phone}`} className="btn-secondary text-xs">
-                  <Phone className="w-4 h-4 text-sage-600" />
-                  Enfermería
-                </a>
-              )}
-              {getNotificationPermissionState() !== 'granted' && (
-                <button
-                  type="button"
-                  onClick={handleEnablePush}
-                  className="btn-primary text-xs"
-                >
-                  <BellRing className="w-4 h-4" />
-                  Alertas celular
-                </button>
-              )}
-            </div>
+          <div className="flex flex-wrap justify-end gap-2 shrink-0">
+            {activeTenant?.phone && (
+              <a href={`tel:${activeTenant.phone}`} className="btn-secondary text-xs">
+                <Phone className="w-4 h-4 text-sage-600" />
+                Enfermería
+              </a>
+            )}
+            {getNotificationPermissionState() !== 'granted' && (
+              <button
+                type="button"
+                onClick={handleEnablePush}
+                className="btn-primary text-xs"
+              >
+                <BellRing className="w-4 h-4" />
+                Alertas celular
+              </button>
+            )}
           </div>
         </div>
         {pushStatus && (

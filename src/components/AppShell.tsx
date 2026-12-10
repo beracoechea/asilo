@@ -17,6 +17,11 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import {
+  DisplayModeToggle,
+  HeaderViewModeProvider,
+  useHeaderViewModeSlot,
+} from './DataViewPrimitives';
 import { ResidenceSwitcher } from './ResidenceSwitcher';
 import type { AppModuleKey } from '../types';
 import { ROLE_LABELS, getInitials } from '../utils/format';
@@ -31,6 +36,14 @@ interface NavItem {
 }
 
 export function AppShell({ children }: { children: React.ReactNode }) {
+  return (
+    <HeaderViewModeProvider>
+      <AppShellInner>{children}</AppShellInner>
+    </HeaderViewModeProvider>
+  );
+}
+
+function AppShellInner({ children }: { children: React.ReactNode }) {
   const {
     profile,
     canView,
@@ -47,6 +60,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     signOut,
   } = useApp();
   const navigate = useNavigate();
+  const headerViewMode = useHeaderViewModeSlot();
 
   if (!profile) return <>{children}</>;
 
@@ -292,6 +306,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 >
                   Cambiar paciente
                 </button>
+              )}
+
+              {headerViewMode && (
+                <DisplayModeToggle
+                  mode={headerViewMode.mode}
+                  onChange={headerViewMode.onChange}
+                  density="header"
+                />
               )}
 
               {(profile.role === 'family' || canView('notifications')) && (

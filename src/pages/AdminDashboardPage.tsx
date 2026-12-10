@@ -6,7 +6,6 @@ import {
   KeyRound,
   Plus,
   Settings,
-  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -159,23 +158,6 @@ export function AdminDashboardPage() {
   return (
     <div className="space-y-6">
       <PageHeaderWithViewToggle
-        title={
-          <div>
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sage-100 text-sage-800 text-xs font-bold mb-2">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              Administración General del Asilo
-            </span>
-            <h2 className="text-2xl font-extrabold text-ink tracking-tight">
-              {activeTenant?.name || 'Panel de Dirección'}
-            </h2>
-          </div>
-        }
-        subtitle={
-          <>
-            Residencia activa: <strong>{activeTenant?.code}</strong> · {tenants.length}{' '}
-            residencia(s) habilitada(s)
-          </>
-        }
         mode={displayMode}
         onModeChange={setDisplayMode}
         actions={
