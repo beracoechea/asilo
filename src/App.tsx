@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useSearchParams } from 'react-router-dom';
 import { HeartHandshake } from 'lucide-react';
 import { AppProvider, useApp } from './context/AppContext';
 import { AppShell } from './components/AppShell';
@@ -10,7 +10,6 @@ import { FamilyDashboardPage } from './pages/FamilyDashboardPage';
 import { ResidentsDirectoryPage } from './pages/ResidentsDirectoryPage';
 import { ResidentClinicalPage } from './pages/ResidentClinicalPage';
 import { ShiftHandoffPage } from './pages/ShiftHandoffPage';
-import { StatsComparisonPage } from './pages/StatsComparisonPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { MedicationInventoryPage } from './pages/MedicationInventoryPage';
 import { SchedulePage } from './pages/SchedulePage';
@@ -76,6 +75,17 @@ function ProtectedRoute({
 function RootRedirect() {
   const { loadingAuth, profile, getDefaultRouteForUser } = useApp();
   if (loadingAuth) return <LoadingScreen />;
+  return <Navigate to={getDefaultRouteForUser(profile)} replace />;
+}
+
+function LegacyStatsRedirect() {
+  const { loadingAuth, profile, residents, getDefaultRouteForUser } = useApp();
+  const [searchParams] = useSearchParams();
+  if (loadingAuth) return <LoadingScreen />;
+  if (!profile) return <Navigate to="/login" replace />;
+  if (profile.role === 'family') return <Navigate to="/family" replace />;
+  const rid = searchParams.get('residentId') || residents[0]?.id;
+  if (rid) return <Navigate to={`/residents/${rid}?tab=stats`} replace />;
   return <Navigate to={getDefaultRouteForUser(profile)} replace />;
 }
 
@@ -157,14 +167,7 @@ function AppRoutes() {
             </ProtectedRoute>
           }
         />
-        <Route
-          path="/stats"
-          element={
-            <ProtectedRoute requiredModule="stats" allowFamilyPatient>
-              <StatsComparisonPage />
-            </ProtectedRoute>
-          }
-        />
+        <Route path="/stats" element={<LegacyStatsRedirect />} />
         <Route
           path="/notifications"
           element={

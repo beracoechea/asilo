@@ -1,49 +1,45 @@
-import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { Activity, Droplets, Heart, Thermometer, CheckCircle2, AlertTriangle } from 'lucide-react';
-import { useApp } from '../context/AppContext';
-import { DEFAULT_TENANT_SETTINGS, subscribeVitals } from '../services/firestore';
-import type { ComparisonPeriod, VitalMetricKey, VitalRecord } from '../types';
+import { useMemo, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Droplets,
+  Heart,
+  Thermometer,
+} from 'lucide-react';
+import { DEFAULT_TENANT_SETTINGS } from '../services/firestore';
+import type {
+  ComparisonPeriod,
+  TenantSettings,
+  VitalMetricKey,
+  VitalRecord,
+} from '../types';
 import { formatDateTime } from '../utils/format';
 
-const PERIOD_OPTIONS: Array<{ key: ComparisonPeriod; label: string; englishHint: string; hours: number }> = [
-  { key: '1d', label: 'Día', englishHint: 'Day', hours: 24 },
-  { key: '3d', label: '3 Días', englishHint: '3 Days', hours: 72 },
-  { key: '7d', label: 'Semana', englishHint: 'Week', hours: 24 * 7 },
-  { key: '30d', label: 'Mes', englishHint: 'Month', hours: 24 * 30 },
-  { key: '180d', label: '6 Meses', englishHint: '6 Months', hours: 24 * 180 },
+const PERIOD_OPTIONS: Array<{ key: ComparisonPeriod; label: string; hours: number }> = [
+  { key: '1d', label: 'Día', hours: 24 },
+  { key: '3d', label: '3 Días', hours: 72 },
+  { key: '7d', label: 'Semana', hours: 24 * 7 },
+  { key: '30d', label: 'Mes', hours: 24 * 30 },
+  { key: '180d', label: '6 Meses', hours: 24 * 180 },
 ];
 
-export function StatsComparisonPage() {
-  const { activeTenant, activeTenantId, profile, residents, selectedResident, selectResident } =
-    useApp();
-  const [searchParams] = useSearchParams();
+interface ResidentStatsPanelProps {
+  vitals: VitalRecord[];
+  vitalRanges?: TenantSettings['vitalRanges'];
+  residentName?: string;
+}
 
-  const paramResId = searchParams.get('residentId');
-  const activeResId =
-    profile?.role === 'family'
-      ? selectedResident?.id || residents[0]?.id || ''
-      : paramResId || selectedResident?.id || residents[0]?.id || '';
-
-  const [currentResId, setCurrentResId] = useState<string>(activeResId);
+export function ResidentStatsPanel({
+  vitals,
+  vitalRanges,
+  residentName,
+}: ResidentStatsPanelProps) {
   const [period, setPeriod] = useState<ComparisonPeriod>('7d');
   const [metric, setMetric] = useState<VitalMetricKey>('bloodPressure');
-  const [allVitals, setAllVitals] = useState<VitalRecord[]>([]);
   const [selectedPointIdx, setSelectedPointIdx] = useState<number | null>(null);
 
-  useEffect(() => {
-    if (activeResId && !currentResId) {
-      setCurrentResId(activeResId);
-    }
-  }, [activeResId, currentResId]);
-
-  useEffect(() => {
-    if (!activeTenantId || !currentResId) return;
-    setSelectedPointIdx(null);
-    return subscribeVitals(activeTenantId, currentResId, setAllVitals);
-  }, [activeTenantId, currentResId]);
-
-  const ranges = activeTenant?.settings?.vitalRanges || DEFAULT_TENANT_SETTINGS.vitalRanges;
+  const ranges = vitalRanges || DEFAULT_TENANT_SETTINGS.vitalRanges;
 
   const periodHours = PERIOD_OPTIONS.find((p) => p.key === period)?.hours || 168;
   const now = Date.now();
@@ -51,14 +47,14 @@ export function StatsComparisonPage() {
   const prevCutoff = cutoff - periodHours * 3600 * 1000;
 
   const currentWindowVitals = useMemo(() => {
-    return allVitals
+    return vitals
       .filter((v) => v.recordedAt >= cutoff)
       .sort((a, b) => a.recordedAt - b.recordedAt);
-  }, [allVitals, cutoff]);
+  }, [vitals, cutoff]);
 
   const previousWindowVitals = useMemo(() => {
-    return allVitals.filter((v) => v.recordedAt >= prevCutoff && v.recordedAt < cutoff);
-  }, [allVitals, prevCutoff, cutoff]);
+    return vitals.filter((v) => v.recordedAt >= prevCutoff && v.recordedAt < cutoff);
+  }, [vitals, prevCutoff, cutoff]);
 
   const metricConfig = useMemo(() => {
     switch (metric) {
@@ -68,8 +64,6 @@ export function StatsComparisonPage() {
           unit: 'mmHg',
           refMin: ranges.systolic.min,
           refMax: ranges.systolic.max,
-          secondaryRefMin: ranges.diastolic.min,
-          secondaryRefMax: ranges.diastolic.max,
           getValue: (v: VitalRecord) => v.systolic,
           getSecondary: (v: VitalRecord) => v.diastolic,
         };
@@ -124,7 +118,14 @@ export function StatsComparisonPage() {
 
   const statsSummary = useMemo(() => {
     if (!points.length) {
-      return { min: 0, avg: 0, max: 0, secAvg: null as number | null, inRangePct: 100, deltaAvg: null as number | null };
+      return {
+        min: 0,
+        avg: 0,
+        max: 0,
+        secAvg: null as number | null,
+        inRangePct: 100,
+        deltaAvg: null as number | null,
+      };
     }
     const vals = points.map((p) => p.primary);
     const min = Math.min(...vals);
@@ -140,7 +141,9 @@ export function StatsComparisonPage() {
     const prevVals = previousWindowVitals
       .map((v) => metricConfig.getValue(v))
       .filter((x): x is number => x != null);
-    const prevAvg = prevVals.length ? prevVals.reduce((a, b) => a + b, 0) / prevVals.length : null;
+    const prevAvg = prevVals.length
+      ? prevVals.reduce((a, b) => a + b, 0) / prevVals.length
+      : null;
     const deltaAvg = prevAvg != null ? avg - prevAvg : null;
 
     return { min, avg, max, secAvg, inRangePct, deltaAvg };
@@ -151,7 +154,7 @@ export function StatsComparisonPage() {
 
   // Geometría SVG para gráfica de tendencia con banda de referencia
   const svgW = 760;
-  const svgH = 260;
+  const svgH = 250;
   const padL = 46;
   const padR = 20;
   const padT = 22;
@@ -197,50 +200,36 @@ export function StatsComparisonPage() {
       : points[points.length - 1] || null;
 
   return (
-    <div className="space-y-6">
-      {/* Encabezado y Selector de Adulto Mayor */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-extrabold text-ink tracking-tight">
+          <h3 className="text-base sm:text-lg font-extrabold text-ink">
             Estadísticas Clínicas Comparativas
-          </h2>
-          <p className="text-sm text-ink-muted mt-0.5">
-            Tendencias históricas, rangos de referencia y métricas Mín / Prom / Máx.
+            {residentName ? ` · ${residentName}` : ''}
+          </h3>
+          <p className="text-xs text-ink-muted">
+            Evolución individual por ventana temporal, rangos geriátricos y métricas Mín / Prom / Máx.
           </p>
         </div>
-
-        {residents.length > 0 && (
-          <select
-            value={currentResId}
-            onChange={(e) => {
-              setCurrentResId(e.target.value);
-              selectResident(e.target.value);
-            }}
-            className="input-warm sm:w-72 font-bold"
-          >
-            {residents.map((r) => (
-              <option key={r.id} value={r.id}>
-                Hab. {r.roomNumber} · {r.fullName}
-              </option>
-            ))}
-          </select>
-        )}
       </div>
 
-      {/* Selector de Periodo (Day, 3 Days, Week, Month, 6 Months) */}
+      {/* Selector de Periodo */}
       <div className="bg-cream-100 p-1.5 rounded-2xl grid grid-cols-5 gap-1 border border-cream-200">
         {PERIOD_OPTIONS.map((opt) => (
           <button
             key={opt.key}
             type="button"
-            onClick={() => setPeriod(opt.key)}
-            className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-extrabold transition flex flex-col items-center justify-center ${
+            onClick={() => {
+              setPeriod(opt.key);
+              setSelectedPointIdx(null);
+            }}
+            className={`min-h-[42px] rounded-xl text-xs sm:text-sm font-extrabold transition flex items-center justify-center ${
               period === opt.key
                 ? 'bg-sage-600 text-white shadow-sm'
                 : 'text-ink-muted hover:text-ink'
             }`}
           >
-            <span>{opt.label}</span>
+            {opt.label}
           </button>
         ))}
       </div>
@@ -261,19 +250,22 @@ export function StatsComparisonPage() {
             <button
               key={m.key}
               type="button"
-              onClick={() => setMetric(m.key)}
-              className={`p-4 rounded-2xl border text-left transition flex items-center gap-3 ${
+              onClick={() => {
+                setMetric(m.key);
+                setSelectedPointIdx(null);
+              }}
+              className={`p-3.5 rounded-2xl border text-left transition flex items-center gap-3 ${
                 active
                   ? 'bg-white border-sage-600 shadow-warm ring-2 ring-sage-500/20'
                   : 'bg-white/70 border-cream-200 hover:bg-white'
               }`}
             >
               <div
-                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
                   active ? 'bg-sage-600 text-white' : 'bg-cream-100 text-ink-muted'
                 }`}
               >
-                <Icon className="w-5 h-5" />
+                <Icon className="w-4 h-4" />
               </div>
               <span className="text-xs sm:text-sm font-extrabold text-ink">{m.label}</span>
             </button>
@@ -334,12 +326,12 @@ export function StatsComparisonPage() {
       </div>
 
       {/* Gráfica de Tendencias con Banda de Referencia */}
-      <section className="card-warm p-5 sm:p-6">
+      <div className="card-warm p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <div>
-            <h3 className="text-base font-extrabold text-ink">{metricConfig.title}</h3>
+            <h4 className="text-base font-extrabold text-ink">{metricConfig.title}</h4>
             <p className="text-xs text-ink-muted">
-              Banda verde = Rango clínico de referencia ({metricConfig.refMin} a {metricConfig.refMax}{' '}
+              Banda verde = Rango clínico ({metricConfig.refMin} a {metricConfig.refMax}{' '}
               {metricConfig.unit}) · {points.length} mediciones en el periodo
             </p>
           </div>
@@ -360,7 +352,7 @@ export function StatsComparisonPage() {
         </div>
 
         {points.length === 0 ? (
-          <div className="py-12 text-center text-sm text-ink-muted">
+          <div className="py-10 text-center text-sm text-ink-muted">
             No hay mediciones en este rango temporal. Selecciona un periodo más amplio (ej. Mes o 6 Meses).
           </div>
         ) : (
@@ -371,7 +363,6 @@ export function StatsComparisonPage() {
               role="img"
               aria-label={`Gráfica de tendencia de ${metricConfig.title}`}
             >
-              {/* Banda de referencia clínica */}
               <rect
                 x={padL}
                 y={bandTop}
@@ -382,7 +373,6 @@ export function StatsComparisonPage() {
                 rx="6"
               />
 
-              {/* Líneas guía horizontales */}
               {[0, 0.5, 1].map((t, idx) => {
                 const val = yMin + t * (yMax - yMin);
                 const y = toY(val);
@@ -408,7 +398,6 @@ export function StatsComparisonPage() {
                 );
               })}
 
-              {/* Serie secundaria (Diastólica) */}
               {secondaryPath && (
                 <path
                   d={secondaryPath}
@@ -420,7 +409,6 @@ export function StatsComparisonPage() {
                 />
               )}
 
-              {/* Serie primaria */}
               <path
                 d={primaryPath}
                 fill="none"
@@ -430,7 +418,6 @@ export function StatsComparisonPage() {
                 strokeLinejoin="round"
               />
 
-              {/* Puntos interactivos */}
               {points.map((p, i) => {
                 const cx = toX(i);
                 const cy = toY(p.primary);
@@ -464,7 +451,6 @@ export function StatsComparisonPage() {
                 );
               })}
 
-              {/* Etiquetas de inicio y fin en eje X */}
               <text x={padL} y={svgH - 8} className="fill-ink-soft text-[11px] font-medium">
                 {formatDateTime(points[0].record.recordedAt)}
               </text>
@@ -481,7 +467,7 @@ export function StatsComparisonPage() {
             </svg>
           </div>
         )}
-      </section>
+      </div>
     </div>
   );
 }

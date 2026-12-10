@@ -416,7 +416,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       { mod: 'users', path: '/users' },
       { mod: 'medications', path: '/medications' },
       { mod: 'handoff', path: '/handoff' },
-      { mod: 'stats', path: '/stats' },
       { mod: 'schedule', path: '/schedule' },
       { mod: 'payments', path: '/payments' },
       { mod: 'notifications', path: '/notifications' },

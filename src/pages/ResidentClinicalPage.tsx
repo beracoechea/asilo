@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   Activity,
   AlertTriangle,
@@ -18,8 +18,10 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ResidentFormModal } from '../components/ResidentFormModal';
+import { ResidentStatsPanel } from '../components/ResidentStatsPanel';
 import {
   addDailyNote,
+  calculateMedicationForecast,
   logMedicationAdministration,
   recordVitalSigns,
   saveMedication,
@@ -50,10 +52,11 @@ import {
   getInitials,
 } from '../utils/format';
 
-type ClinicalTab = 'vitals' | 'medications' | 'notes' | 'profile';
+type ClinicalTab = 'vitals' | 'stats' | 'medications' | 'notes' | 'profile';
 
 export function ResidentClinicalPage() {
   const { residentId } = useParams<{ residentId: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { activeTenant, activeTenantId, profile, residents, canView, canEdit } = useApp();
 
@@ -62,6 +65,7 @@ export function ResidentClinicalPage() {
 
   const canViewVitals = isFamily || canView('vitals');
   const canEditVitals = !isFamily && canEdit('vitals');
+  const canViewStats = isFamily || canView('stats');
 
   const canViewMeds = isFamily || canView('medications');
   const canEditMeds = !isFamily && canEdit('medications');
@@ -71,7 +75,8 @@ export function ResidentClinicalPage() {
 
   const canEditResidentProfile = !isFamily && canEdit('residents');
 
-  const [tab, setTab] = useState<ClinicalTab>('vitals');
+  const initialTab = (searchParams.get('tab') as ClinicalTab) || 'vitals';
+  const [tab, setTab] = useState<ClinicalTab>(initialTab);
   const [showEditResidentModal, setShowEditResidentModal] = useState(false);
 
   const [vitals, setVitals] = useState<VitalRecord[]>([]);
@@ -122,7 +127,7 @@ export function ResidentClinicalPage() {
     if (!targetTid || !residentId || !profile) return;
 
     const unsubs: Array<() => void> = [];
-    if (canViewVitals) {
+    if (canViewVitals || canViewStats) {
       unsubs.push(subscribeVitals(targetTid, residentId, setVitals));
     }
     if (canViewMeds) {
@@ -133,7 +138,7 @@ export function ResidentClinicalPage() {
       unsubs.push(subscribeDailyNotes(targetTid, residentId, isFamily, setNotes));
     }
     return () => unsubs.forEach((u) => u());
-  }, [activeTenantId, resident?.tenantId, residentId, profile, isFamily, canViewVitals, canViewMeds, canViewNotes]);
+  }, [activeTenantId, resident?.tenantId, residentId, profile, isFamily, canViewVitals, canViewStats, canViewMeds, canViewNotes]);
 
   if (!resident) {
     return (
@@ -255,12 +260,24 @@ export function ResidentClinicalPage() {
 
   const availableTabs = [
     ...(canViewVitals ? [{ id: 'vitals' as const, label: 'Signos Vitales', icon: Activity }] : []),
+    ...(canViewStats
+      ? [{ id: 'stats' as const, label: 'Estadísticas Clínicas', icon: TrendingUp }]
+      : []),
     ...(canViewMeds
       ? [{ id: 'medications' as const, label: 'Medicamentos / Kardex', icon: Pill }]
       : []),
     ...(canViewNotes ? [{ id: 'notes' as const, label: 'Notas Diarias', icon: FileText }] : []),
-    { id: 'profile' as const, label: 'Ficha y Accesos Familiares', icon: ShieldAlert },
+    { id: 'profile' as const, label: 'Ficha y Accesos', icon: ShieldAlert },
   ];
+
+  const selectTab = (nextTab: ClinicalTab) => {
+    setTab(nextTab);
+    if (nextTab === 'stats') {
+      setSearchParams({ tab: 'stats' }, { replace: true });
+    } else {
+      setSearchParams({}, { replace: true });
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -274,14 +291,15 @@ export function ResidentClinicalPage() {
           {isFamily ? 'Volver a Seguimiento' : 'Directorio de Residentes'}
         </button>
 
-        {(isFamily || canView('stats')) && (
-          <Link
-            to={`/stats?residentId=${resident.id}`}
+        {canViewStats && tab !== 'stats' && (
+          <button
+            type="button"
+            onClick={() => selectTab('stats')}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sage-100 text-sage-800 text-xs font-bold hover:bg-sage-200 transition"
           >
             <TrendingUp className="w-4 h-4" />
-            Estadísticas Comparativas
-          </Link>
+            Ver Estadísticas Clínicas
+          </button>
         )}
       </div>
 
@@ -358,14 +376,14 @@ export function ResidentClinicalPage() {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-6 pt-5 border-t border-cream-100">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 mt-6 pt-5 border-t border-cream-100">
           {availableTabs.map((item) => {
             const Icon = item.icon;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTab(item.id)}
+                onClick={() => selectTab(item.id)}
                 className={`min-h-[44px] px-3 py-2.5 rounded-2xl text-xs font-bold flex items-center justify-center gap-2 transition ${
                   tab === item.id
                     ? 'bg-sage-600 text-white shadow-sm'
@@ -588,6 +606,17 @@ export function ResidentClinicalPage() {
         </section>
       )}
 
+      {/* TAB ESTADÍSTICAS CLÍNICAS INDIVIDUALES */}
+      {tab === 'stats' && canViewStats && (
+        <section>
+          <ResidentStatsPanel
+            vitals={vitals}
+            vitalRanges={activeTenant?.settings?.vitalRanges}
+            residentName={resident.preferredName || resident.fullName}
+          />
+        </section>
+      )}
+
       {/* TAB 2: MEDICAMENTOS Y KARDEX */}
       {tab === 'medications' && canViewMeds && (
         <section className="space-y-5">
@@ -723,7 +752,11 @@ export function ResidentClinicalPage() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {medications.map((med) => {
-              const isLow = med.stockCount <= med.reorderThreshold;
+              const fc = calculateMedicationForecast(med, medLogs);
+              const isLow =
+                fc.urgency === 'out_of_stock' ||
+                fc.urgency === 'critical' ||
+                fc.urgency === 'reorder_now';
               return (
                 <div key={med.id} className="card-warm p-5 flex flex-col justify-between gap-4">
                   <div>
@@ -735,9 +768,14 @@ export function ResidentClinicalPage() {
                         <p className="text-xs text-ink-muted mt-0.5">
                           {med.frequency} · Horarios: <strong>{med.scheduleTimes.join(', ')}</strong>
                         </p>
+                        {fc.daysRemaining != null && (
+                          <p className="text-[11px] font-semibold text-sage-800 mt-1">
+                            Consumo: {fc.effectiveDailyUnits} {med.unit}/día · Autonomía: ~{fc.daysRemaining} días
+                          </p>
+                        )}
                       </div>
                       <span
-                        className={`px-2.5 py-1 rounded-xl text-xs font-bold ${
+                        className={`px-2.5 py-1 rounded-xl text-xs font-bold shrink-0 ${
                           isLow
                             ? 'bg-terracotta-50 text-terracotta-700 border border-terracotta-100'
                             : 'bg-sage-100 text-sage-800'

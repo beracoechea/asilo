@@ -952,6 +952,143 @@ export async function saveMedication(
   return ref.id;
 }
 
+export type LogisticsUrgency =
+  | 'out_of_stock'
+  | 'critical'
+  | 'reorder_now'
+  | 'upcoming'
+  | 'healthy';
+
+export interface MedicationForecast {
+  unitsPerDose: number;
+  unitsPerBox: number;
+  leadTimeDays: number;
+  dosesPerDayScheduled: number;
+  scheduledDailyUnits: number;
+  observedDailyUnits: number;
+  effectiveDailyUnits: number;
+  monthlyUnits: number;
+  daysRemaining: number | null;
+  depletionDateMs: number | null;
+  reorderDateMs: number | null;
+  urgency: LogisticsUrgency;
+  unitsNeededForCycle: number;
+  boxesNeededForCycle: number;
+}
+
+function estimateDosesPerDayFromFrequency(frequency: string, scheduleTimes: string[]): number {
+  if (scheduleTimes && scheduleTimes.length > 0) {
+    return scheduleTimes.length;
+  }
+  const f = (frequency || '').toLowerCase();
+  if (f.includes('prn') || f.includes('razón necesaria') || f.includes('dolor')) return 0;
+  if (f.includes('4 h')) return 6;
+  if (f.includes('6 h')) return 4;
+  if (f.includes('8 h')) return 3;
+  if (f.includes('12 h')) return 2;
+  if (f.includes('24 h') || f.includes('diari')) return 1;
+  if (f.includes('semana')) return 1 / 7;
+  return 1;
+}
+
+export function calculateMedicationForecast(
+  med: Medication,
+  logs: MedicationLog[],
+  targetCycleDays = 30,
+  now = Date.now()
+): MedicationForecast {
+  const unitsPerDose = med.unitsPerDose && med.unitsPerDose > 0 ? med.unitsPerDose : 1;
+  const unitsPerBox = med.unitsPerBox && med.unitsPerBox > 0 ? med.unitsPerBox : 30;
+  const leadTimeDays =
+    med.leadTimeDays != null && med.leadTimeDays >= 1 ? med.leadTimeDays : 5;
+
+  const dosesPerDayScheduled = estimateDosesPerDayFromFrequency(
+    med.frequency,
+    med.scheduleTimes
+  );
+  const scheduledDailyUnits = Number((dosesPerDayScheduled * unitsPerDose).toFixed(2));
+
+  // Consumo real observado en últimos 14 días (si existen suficientes registros históricos)
+  const windowMs = 14 * 86_400_000;
+  const recentAdminLogs = logs.filter(
+    (l) =>
+      l.medicationId === med.id &&
+      l.status === 'administered' &&
+      l.administeredAt >= now - windowMs
+  );
+
+  let observedDailyUnits = 0;
+  if (recentAdminLogs.length >= 2) {
+    const oldest = Math.min(...recentAdminLogs.map((l) => l.administeredAt));
+    const spanDays = Math.max(1, (now - oldest) / 86_400_000);
+    if (spanDays >= 0.75) {
+      const consumedSum = recentAdminLogs.reduce(
+        (acc, l) => acc + (l.unitsConsumed && l.unitsConsumed > 0 ? l.unitsConsumed : unitsPerDose),
+        0
+      );
+      observedDailyUnits = Number((consumedSum / spanDays).toFixed(2));
+    }
+  }
+
+  const effectiveDailyUnits =
+    scheduledDailyUnits > 0
+      ? Math.max(scheduledDailyUnits, observedDailyUnits)
+      : observedDailyUnits;
+
+  const monthlyUnits = Math.ceil(effectiveDailyUnits * 30);
+
+  const daysRemaining =
+    effectiveDailyUnits > 0
+      ? Math.max(0, Number((med.stockCount / effectiveDailyUnits).toFixed(1)))
+      : null;
+
+  const depletionDateMs =
+    daysRemaining != null ? Math.round(now + daysRemaining * 86_400_000) : null;
+
+  const reorderDateMs =
+    depletionDateMs != null ? Math.round(depletionDateMs - leadTimeDays * 86_400_000) : null;
+
+  let urgency: LogisticsUrgency = 'healthy';
+  if (med.stockCount <= 0) {
+    urgency = 'out_of_stock';
+  } else if (daysRemaining != null && daysRemaining <= 2) {
+    urgency = 'critical';
+  } else if (
+    (daysRemaining != null && daysRemaining <= leadTimeDays) ||
+    med.stockCount <= med.reorderThreshold
+  ) {
+    urgency = 'reorder_now';
+  } else if (daysRemaining != null && daysRemaining <= leadTimeDays + 7) {
+    urgency = 'upcoming';
+  }
+
+  const rawUnitsNeeded =
+    effectiveDailyUnits > 0
+      ? Math.ceil(effectiveDailyUnits * targetCycleDays - med.stockCount)
+      : Math.ceil(med.reorderThreshold * 2 - med.stockCount);
+
+  const unitsNeededForCycle = Math.max(0, rawUnitsNeeded);
+  const boxesNeededForCycle =
+    unitsNeededForCycle > 0 ? Math.max(1, Math.ceil(unitsNeededForCycle / unitsPerBox)) : 0;
+
+  return {
+    unitsPerDose,
+    unitsPerBox,
+    leadTimeDays,
+    dosesPerDayScheduled,
+    scheduledDailyUnits,
+    observedDailyUnits,
+    effectiveDailyUnits,
+    monthlyUnits,
+    daysRemaining,
+    depletionDateMs,
+    reorderDateMs,
+    urgency,
+    unitsNeededForCycle,
+    boxesNeededForCycle,
+  };
+}
+
 export async function logMedicationAdministration(params: {
   tenantId: string;
   medication: Medication;
@@ -962,9 +1099,13 @@ export async function logMedicationAdministration(params: {
   residentFamilyIds?: string[];
 }) {
   const now = Date.now();
+  const doseUnits =
+    params.medication.unitsPerDose && params.medication.unitsPerDose > 0
+      ? params.medication.unitsPerDose
+      : 1;
   const nextStock =
     params.status === 'administered'
-      ? Math.max(0, params.medication.stockCount - 1)
+      ? Math.max(0, Number((params.medication.stockCount - doseUnits).toFixed(2)))
       : params.medication.stockCount;
 
   const batch = writeBatch(db);
@@ -977,6 +1118,7 @@ export async function logMedicationAdministration(params: {
     medicationName: params.medication.name,
     dosage: params.medication.dosage,
     scheduledTime: params.scheduledTime,
+    unitsConsumed: params.status === 'administered' ? doseUnits : 0,
     status: params.status,
     notes: params.notes?.trim() || '',
     administeredAt: now,
@@ -993,11 +1135,25 @@ export async function logMedicationAdministration(params: {
 
   await batch.commit();
 
-  if (
-    params.status === 'administered' &&
+  const dailyConsumption =
+    estimateDosesPerDayFromFrequency(
+      params.medication.frequency,
+      params.medication.scheduleTimes
+    ) * doseUnits;
+  const leadDays = params.medication.leadTimeDays ?? 5;
+  const prevDaysLeft =
+    dailyConsumption > 0 ? params.medication.stockCount / dailyConsumption : Infinity;
+  const nextDaysLeft = dailyConsumption > 0 ? nextStock / dailyConsumption : Infinity;
+
+  const crossedLeadThreshold = nextDaysLeft <= leadDays && prevDaysLeft > leadDays;
+  const crossedUnitThreshold =
     nextStock <= params.medication.reorderThreshold &&
-    params.medication.stockCount > params.medication.reorderThreshold
-  ) {
+    params.medication.stockCount > params.medication.reorderThreshold;
+
+  if (params.status === 'administered' && (crossedLeadThreshold || crossedUnitThreshold)) {
+    const daysText =
+      Number.isFinite(nextDaysLeft) ? ` (~${Math.max(0, Math.round(nextDaysLeft))} días de cobertura)` : '';
+
     await createNotification({
       tenantId: params.tenantId,
       residentId: params.medication.residentId,
@@ -1006,8 +1162,8 @@ export async function logMedicationAdministration(params: {
       targetUserIds: [],
       type: 'medication',
       severity: 'warning',
-      title: `Resurtido requerido · ${params.medication.name}`,
-      body: `Quedan ${nextStock} ${params.medication.unit} para ${params.medication.residentName}.`,
+      title: `Alerta logística de resurtido · ${params.medication.name}`,
+      body: `Quedan ${nextStock} ${params.medication.unit}${daysText} para ${params.medication.residentName}.`,
       author: params.author,
     });
 
@@ -1019,8 +1175,8 @@ export async function logMedicationAdministration(params: {
       targetUserIds: params.residentFamilyIds || [],
       type: 'medication',
       severity: 'info',
-      title: `Resurtido próximo de medicamento`,
-      body: `${params.medication.name} (${params.medication.dosage}) para ${params.medication.residentName} cuenta con ${nextStock} ${params.medication.unit} disponibles.`,
+      title: `Resurtido programado de medicamento`,
+      body: `${params.medication.name} (${params.medication.dosage}) para ${params.medication.residentName} cuenta con ${nextStock} ${params.medication.unit}${daysText}.`,
       author: params.author,
     });
   }
@@ -1029,12 +1185,55 @@ export async function logMedicationAdministration(params: {
 export async function restockMedication(
   tenantId: string,
   medicationId: string,
-  addedUnits: number,
-  currentStock: number
+  unitsDeltaOrTarget: number,
+  currentStock: number,
+  mode: 'add' | 'set' = 'add'
 ) {
+  const now = Date.now();
+  const nextStock =
+    mode === 'set'
+      ? Math.max(0, Number(unitsDeltaOrTarget.toFixed(2)))
+      : Math.max(0, Number((currentStock + unitsDeltaOrTarget).toFixed(2)));
+
   await updateDoc(doc(db, 'tenants', tenantId, 'medications', medicationId), {
-    stockCount: Math.max(0, currentStock + addedUnits),
-    updatedAt: Date.now(),
+    stockCount: nextStock,
+    lastRestockedAt: now,
+    lastRestockedUnits:
+      mode === 'add' ? unitsDeltaOrTarget : Math.max(0, nextStock - currentStock),
+    updatedAt: now,
+  });
+}
+
+export async function sendMedicationRestockRequest(params: {
+  tenantId: string;
+  medication: Medication;
+  forecast: MedicationForecast;
+  residentFamilyIds: string[];
+  author: AppUser;
+}) {
+  const depletionStr = params.forecast.depletionDateMs
+    ? new Date(params.forecast.depletionDateMs).toLocaleDateString('es-MX', {
+        day: 'numeric',
+        month: 'short',
+      })
+    : 'próximos días';
+
+  const suggestedStr =
+    params.forecast.unitsNeededForCycle > 0
+      ? ` Se sugiere resurtir ${params.forecast.unitsNeededForCycle} ${params.medication.unit} (${params.forecast.boxesNeededForCycle} caja(s) aprox.).`
+      : '';
+
+  await createNotification({
+    tenantId: params.tenantId,
+    residentId: params.medication.residentId,
+    residentName: params.medication.residentName,
+    targetAudience: 'linked_family',
+    targetUserIds: params.residentFamilyIds,
+    type: 'medication',
+    severity: params.forecast.urgency === 'out_of_stock' || params.forecast.urgency === 'critical' ? 'critical' : 'warning',
+    title: `Solicitud de resurtido · ${params.medication.name} (${params.medication.dosage})`,
+    body: `Inventario actual de ${params.medication.residentName}: ${params.medication.stockCount} ${params.medication.unit} (consumo de ${params.forecast.effectiveDailyUnits} ${params.medication.unit}/día; cobertura estimada hasta el ${depletionStr}).${suggestedStr}`,
+    author: params.author,
   });
 }
 

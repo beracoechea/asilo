@@ -16,7 +16,9 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { ResidentStatsPanel } from '../components/ResidentStatsPanel';
 import {
+  calculateMedicationForecast,
   subscribeVitals,
   subscribeMedications,
   subscribeDailyNotes,
@@ -61,6 +63,7 @@ export function FamilyDashboardPage() {
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [pushStatus, setPushStatus] = useState<string | null>(null);
+  const [showStatsPanel, setShowStatsPanel] = useState(true);
 
   useEffect(() => {
     if (profile?.role === 'family' && residents.length > 1 && !selectedResident) {
@@ -194,13 +197,16 @@ export function FamilyDashboardPage() {
                 : 'Aún sin tomas registradas'}
             </p>
           </div>
-          <Link
-            to="/stats"
+          <button
+            type="button"
+            onClick={() => setShowStatsPanel((prev) => !prev)}
             className="inline-flex items-center gap-1 text-sm font-bold text-sage-700 hover:text-sage-900"
           >
-            Ver tendencias
-            <ChevronRight className="w-4 h-4" />
-          </Link>
+            {showStatsPanel ? 'Ocultar gráficas' : 'Ver gráficas de tendencia'}
+            <ChevronRight
+              className={`w-4 h-4 transition-transform ${showStatsPanel ? 'rotate-90' : ''}`}
+            />
+          </button>
         </div>
 
         {latestVital ? (
@@ -264,6 +270,16 @@ export function FamilyDashboardPage() {
         ) : (
           <div className="card-warm p-6 text-sm text-ink-muted">
             Enfermería aún no ha registrado signos vitales para este periodo.
+          </div>
+        )}
+
+        {showStatsPanel && vitals.length > 0 && (
+          <div className="mt-5">
+            <ResidentStatsPanel
+              vitals={vitals}
+              vitalRanges={activeTenant?.settings?.vitalRanges}
+              residentName={selectedResident.preferredName || selectedResident.fullName}
+            />
           </div>
         )}
       </section>
@@ -362,7 +378,11 @@ export function FamilyDashboardPage() {
           ) : (
             <div className="space-y-3">
               {medications.map((med) => {
-                const lowStock = med.stockCount <= med.reorderThreshold;
+                const fc = calculateMedicationForecast(med, []);
+                const lowStock =
+                  fc.urgency === 'out_of_stock' ||
+                  fc.urgency === 'critical' ||
+                  fc.urgency === 'reorder_now';
                 return (
                   <div
                     key={med.id}
@@ -375,6 +395,17 @@ export function FamilyDashboardPage() {
                       <p className="text-xs text-ink-muted mt-0.5">
                         {med.frequency} ({med.scheduleTimes.join(', ')})
                       </p>
+                      {fc.daysRemaining != null && (
+                        <p className="text-[11px] font-semibold text-sage-800 mt-1">
+                          Cobertura estimada: ~{fc.daysRemaining} días
+                          {fc.depletionDateMs
+                            ? ` (hasta ${new Date(fc.depletionDateMs).toLocaleDateString('es-MX', {
+                                day: 'numeric',
+                                month: 'short',
+                              })})`
+                            : ''}
+                        </p>
+                      )}
                     </div>
                     <span
                       className={`px-2.5 py-1 rounded-xl text-xs font-bold shrink-0 ${

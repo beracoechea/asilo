@@ -1,7 +1,6 @@
 import React from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
-  Activity,
   ArrowLeftRight,
   Bell,
   Building2,
@@ -73,15 +72,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       moduleKey: 'residents',
     },
     {
-      to: '/stats',
-      label: 'Estadísticas Clínicas',
-      shortLabel: 'Gráficas',
-      icon: Activity,
-      moduleKey: 'stats',
-    },
-    {
       to: '/medications',
-      label: 'Medicamentos y Botiquín',
+      label: 'Inventario y Botiquín',
       shortLabel: 'Botiquín',
       icon: Pill,
       moduleKey: 'medications',
@@ -125,12 +117,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             label: 'Apartado del Paciente',
             shortLabel: 'Paciente',
             icon: HeartHandshake,
-          },
-          {
-            to: '/stats',
-            label: 'Estadísticas Clínicas',
-            shortLabel: 'Signos',
-            icon: Activity,
           },
           {
             to: '/schedule',

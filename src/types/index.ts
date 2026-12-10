@@ -39,8 +39,8 @@ export const APP_MODULES_META: Array<{
   },
   {
     key: 'medications',
-    label: 'Medicamentos, Kardex y Botiquín',
-    description: 'Esquema terapéutico, registro de dosis administradas y resurtido.',
+    label: 'Inventario de Botiquín, Logística y Kardex',
+    description: 'Inventario logístico con proyección de consumo, fechas de resurtido y Kardex por paciente.',
   },
   {
     key: 'notes',
@@ -54,8 +54,8 @@ export const APP_MODULES_META: Array<{
   },
   {
     key: 'stats',
-    label: 'Estadísticas Comparativas',
-    description: 'Gráficas de tendencias (Día, 3D, Semana, Mes, 6 Meses) y rangos.',
+    label: 'Estadísticas Clínicas (en Ficha del Residente)',
+    description: 'Gráficas individuales de signos vitales dentro del expediente de cada adulto mayor.',
   },
   {
     key: 'schedule',
@@ -278,6 +278,7 @@ export type VitalMetricKey = 'bloodPressure' | 'glucose' | 'heartRate' | 'temper
 export type ComparisonPeriod = '1d' | '3d' | '7d' | '30d' | '180d';
 
 export type MedicationRoute = 'oral' | 'sublingual' | 'topical' | 'injectable' | 'inhaled';
+export type MedicationSupplySource = 'family' | 'pharmacy';
 
 export interface Medication {
   id: string;
@@ -290,11 +291,17 @@ export interface Medication {
   route: MedicationRoute;
   frequency: string;
   scheduleTimes: string[];
+  unitsPerDose?: number;
+  unitsPerBox?: number;
+  leadTimeDays?: number;
+  supplySource?: MedicationSupplySource;
   stockCount: number;
   reorderThreshold: number;
   unit: string;
   prescribedBy: string;
   instructions: string;
+  lastRestockedAt?: number;
+  lastRestockedUnits?: number;
   active: boolean;
   updatedAt: number;
 }
@@ -310,6 +317,7 @@ export interface MedicationLog {
   medicationName: string;
   dosage: string;
   scheduledTime: string;
+  unitsConsumed?: number;
   status: MedicationAdminStatus;
   notes?: string;
   administeredAt: number;
