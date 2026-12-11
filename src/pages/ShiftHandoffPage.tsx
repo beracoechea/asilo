@@ -16,6 +16,7 @@ import {
 import {
   acknowledgeShiftHandoff,
   createShiftHandoff,
+  subscribeMergedByTenant,
   subscribeShiftHandoffs,
 } from '../services/firestore';
 import type { ShiftHandoff, ShiftType } from '../types';
@@ -24,12 +25,23 @@ import { SHIFT_LABELS, formatDateTime } from '../utils/format';
 type HandoffSortKey = 'date' | 'shift' | 'delivered' | 'received' | 'critical' | 'ack';
 
 export function ShiftHandoffPage() {
-  const { activeTenant, activeTenantId, profile, residents, canEdit } = useApp();
+  const {
+    activeTenant,
+    profile,
+    residents,
+    canEdit,
+    scopeTenantIds,
+    resolveWriteTenantId,
+    isAllResidencesView,
+    tenants,
+    writeTenantId,
+  } = useApp();
   const canEditHandoff = canEdit('handoff');
 
   const [displayMode, setDisplayMode] = useViewDisplayMode('shift_handoffs', 'table');
   const [handoffs, setHandoffs] = useState<ShiftHandoff[]>([]);
   const [showForm, setShowForm] = useState(false);
+  const [formTenantId, setFormTenantId] = useState(writeTenantId || tenants[0]?.id || '');
   const [shiftOutgoing, setShiftOutgoing] = useState<ShiftType>('morning');
   const [shiftIncoming, setShiftIncoming] = useState<ShiftType>('afternoon');
   const [receivedByName, setReceivedByName] = useState('');
@@ -52,9 +64,13 @@ export function ShiftHandoffPage() {
   };
 
   useEffect(() => {
-    if (!activeTenantId) return;
-    return subscribeShiftHandoffs(activeTenantId, setHandoffs);
-  }, [activeTenantId]);
+    if (!scopeTenantIds.length) return;
+    return subscribeMergedByTenant(
+      scopeTenantIds,
+      (tid, emit) => subscribeShiftHandoffs(tid, emit),
+      setHandoffs
+    );
+  }, [scopeTenantIds]);
 
   const sortedHandoffs = useMemo(() => {
     const factor = sortDir === 'asc' ? 1 : -1;
@@ -163,11 +179,13 @@ export function ShiftHandoffPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeTenantId || !profile) return;
+    if (!profile) return;
+    const tenantId = resolveWriteTenantId(formTenantId || writeTenantId);
+    if (!tenantId) return;
     setSaving(true);
     try {
       await createShiftHandoff({
-        tenantId: activeTenantId,
+        tenantId,
         shiftOutgoing,
         shiftIncoming,
         receivedByName,
@@ -251,6 +269,27 @@ export function ShiftHandoffPage() {
           <h3 className="text-lg font-extrabold text-ink">
             Nueva Acta de Entrega de Guardia
           </h3>
+
+          {isAllResidencesView && tenants.length > 1 && (
+            <div>
+              <label className="label-warm">Residencia de la entrega</label>
+              <select
+                required
+                value={formTenantId || writeTenantId || ''}
+                onChange={(e) => setFormTenantId(e.target.value)}
+                className="input-warm"
+              >
+                {tenants.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} ({t.code})
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-ink-muted mt-1">
+                En concentrado debes indicar en qué sede se registra el acta.
+              </p>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
@@ -397,11 +436,13 @@ export function ShiftHandoffPage() {
                         Recibido conforme
                       </span>
                     ) : (
-                      activeTenantId &&
+                      resolveWriteTenantId(h.tenantId) &&
                       canEditHandoff && (
                         <button
                           type="button"
-                          onClick={() => acknowledgeShiftHandoff(activeTenantId, h.id)}
+                          onClick={() =>
+                            acknowledgeShiftHandoff(resolveWriteTenantId(h.tenantId)!, h.id)
+                          }
                           className="px-3 py-1.5 rounded-xl bg-amber-100 text-amber-900 text-xs font-bold hover:bg-amber-200 transition"
                         >
                           Confirmar recepción
@@ -553,10 +594,12 @@ export function ShiftHandoffPage() {
                     <span className="px-2 py-0.5 rounded-md bg-sage-100 text-sage-800 font-bold">
                       Firmado
                     </span>
-                  ) : activeTenantId && canEditHandoff ? (
+                  ) : resolveWriteTenantId(h.tenantId) && canEditHandoff ? (
                     <button
                       type="button"
-                      onClick={() => acknowledgeShiftHandoff(activeTenantId, h.id)}
+                      onClick={() =>
+                        acknowledgeShiftHandoff(resolveWriteTenantId(h.tenantId)!, h.id)
+                      }
                       className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-950 font-bold hover:bg-amber-200"
                     >
                       Confirmar

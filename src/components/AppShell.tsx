@@ -88,7 +88,7 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
     },
     {
       to: '/medications',
-      label: 'Inventario · Meds e Higiene',
+      label: 'Inventario',
       shortLabel: 'Inventario',
       icon: Pill,
       moduleKey: 'medications',

@@ -17,6 +17,7 @@ import { SearchableResidentPicker } from '../components/FormPickers';
 import {
   createAppointment,
   subscribeAppointments,
+  subscribeMergedByTenant,
   updateAppointmentStatus,
 } from '../services/firestore';
 import type { Appointment, AppointmentType } from '../types';
@@ -25,8 +26,15 @@ import { APPOINTMENT_TYPE_META, formatDateTime } from '../utils/format';
 type ApptSortKey = 'date' | 'type' | 'resident' | 'title' | 'specialist' | 'status';
 
 export function SchedulePage() {
-  const { activeTenant, activeTenantId, profile, residents, selectedResident, canEdit } =
-    useApp();
+  const {
+    activeTenant,
+    profile,
+    residents,
+    selectedResident,
+    canEdit,
+    scopeTenantIds,
+    resolveWriteTenantId,
+  } = useApp();
 
   const isFamily = profile?.role === 'family';
   const canManage = !isFamily && canEdit('schedule');
@@ -60,10 +68,14 @@ export function SchedulePage() {
   };
 
   useEffect(() => {
-    if (!activeTenantId) return;
+    if (!scopeTenantIds.length) return;
     if (isFamily && !targetResidentId) return;
-    return subscribeAppointments(activeTenantId, targetResidentId, setAppointments);
-  }, [activeTenantId, isFamily, targetResidentId]);
+    return subscribeMergedByTenant(
+      scopeTenantIds,
+      (tid, emit) => subscribeAppointments(tid, targetResidentId, emit),
+      setAppointments
+    );
+  }, [scopeTenantIds, isFamily, targetResidentId]);
 
   const sortedAppointments = useMemo(() => {
     const factor = sortDir === 'asc' ? 1 : -1;
@@ -167,15 +179,17 @@ export function SchedulePage() {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeTenantId || !profile) return;
+    if (!profile) return;
     const res = residents.find((r) => r.id === (residentId || residents[0]?.id));
     if (!res) return;
+    const tenantId = resolveWriteTenantId(res.tenantId);
+    if (!tenantId) return;
     setSaving(true);
     try {
       const scheduledAt = dateTimeLocal
         ? new Date(dateTimeLocal).getTime()
         : Date.now() + 86400_000;
-      await createAppointment(activeTenantId, {
+      await createAppointment(tenantId, {
         residentId: res.id,
         residentName: res.fullName,
         type,
@@ -415,12 +429,16 @@ export function SchedulePage() {
                   )}
                 </div>
 
-                {canManage && appt.status === 'scheduled' && activeTenantId && (
+                {canManage && appt.status === 'scheduled' && resolveWriteTenantId(appt.tenantId) && (
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={() =>
-                        updateAppointmentStatus(activeTenantId, appt.id, 'completed')
+                        updateAppointmentStatus(
+                          resolveWriteTenantId(appt.tenantId)!,
+                          appt.id,
+                          'completed'
+                        )
                       }
                       className="px-3.5 py-2 rounded-xl bg-sage-100 text-sage-800 text-xs font-bold hover:bg-sage-200 inline-flex items-center gap-1"
                     >
@@ -429,7 +447,11 @@ export function SchedulePage() {
                     <button
                       type="button"
                       onClick={() =>
-                        updateAppointmentStatus(activeTenantId, appt.id, 'cancelled')
+                        updateAppointmentStatus(
+                          resolveWriteTenantId(appt.tenantId)!,
+                          appt.id,
+                          'cancelled'
+                        )
                       }
                       className="p-2 rounded-xl text-ink-soft hover:bg-terracotta-50 hover:text-terracotta-600"
                       title="Cancelar cita"
@@ -557,12 +579,16 @@ export function SchedulePage() {
                 </td>
                 {canManage && (
                   <td className="px-3 py-2.5 text-right whitespace-nowrap space-x-1">
-                    {a.status === 'scheduled' && activeTenantId && (
+                    {a.status === 'scheduled' && resolveWriteTenantId(a.tenantId) && (
                       <>
                         <button
                           type="button"
                           onClick={() =>
-                            updateAppointmentStatus(activeTenantId, a.id, 'completed')
+                            updateAppointmentStatus(
+                              resolveWriteTenantId(a.tenantId)!,
+                              a.id,
+                              'completed'
+                            )
                           }
                           className="px-2 py-1 rounded-lg bg-sage-600 text-white font-bold hover:bg-sage-700"
                         >
@@ -571,7 +597,11 @@ export function SchedulePage() {
                         <button
                           type="button"
                           onClick={() =>
-                            updateAppointmentStatus(activeTenantId, a.id, 'cancelled')
+                            updateAppointmentStatus(
+                              resolveWriteTenantId(a.tenantId)!,
+                              a.id,
+                              'cancelled'
+                            )
                           }
                           className="px-2 py-1 rounded-lg bg-cream-100 text-terracotta-600 font-bold hover:bg-terracotta-50"
                         >

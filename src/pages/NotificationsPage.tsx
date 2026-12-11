@@ -46,12 +46,12 @@ const TYPE_LABELS: Record<NotificationType, string> = {
 export function NotificationsPage() {
   const {
     activeTenant,
-    activeTenantId,
     profile,
     residents,
     notifications,
     enablePushNotifications,
     canEdit,
+    resolveWriteTenantId,
   } = useApp();
 
   const canSend = profile?.role !== 'family' && canEdit('notifications');
@@ -204,16 +204,18 @@ export function NotificationsPage() {
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeTenantId || !profile) return;
+    if (!profile) return;
     setSending(true);
     try {
       const targetRes =
         audience === 'linked_family'
           ? residents.find((r) => r.id === (residentId || residents[0]?.id))
           : null;
+      const tenantId = resolveWriteTenantId(targetRes?.tenantId);
+      if (!tenantId) return;
 
       await createNotification({
-        tenantId: activeTenantId,
+        tenantId,
         residentId: targetRes?.id || null,
         residentName: targetRes?.fullName || null,
         targetAudience: audience,
@@ -454,8 +456,9 @@ export function NotificationsPage() {
                 <div
                   key={n.id}
                   onClick={() => {
-                    if (!isRead && activeTenantId && profile) {
-                      markNotificationAsRead(activeTenantId, n.id, profile.uid);
+                    if (!isRead && profile) {
+                      const tid = resolveWriteTenantId(n.tenantId);
+                      if (tid) markNotificationAsRead(tid, n.id, profile.uid);
                     }
                   }}
                   className={`card-warm p-5 transition cursor-pointer flex items-start gap-4 ${
@@ -568,8 +571,9 @@ export function NotificationsPage() {
                 <tr
                   key={n.id}
                   onClick={() => {
-                    if (!isRead && activeTenantId && profile) {
-                      markNotificationAsRead(activeTenantId, n.id, profile.uid);
+                    if (!isRead && profile) {
+                      const tid = resolveWriteTenantId(n.tenantId);
+                      if (tid) markNotificationAsRead(tid, n.id, profile.uid);
                     }
                   }}
                   className={`cursor-pointer hover:bg-sage-50/60 ${

@@ -41,6 +41,7 @@ import {
   sendConsolidatedFamilyRestockRequest,
   subscribeMedicationLogs,
   subscribeMedications,
+  subscribeMergedByTenant,
   type LogisticsUrgency,
   type MedicationForecast,
 } from '../services/firestore';
@@ -54,15 +55,9 @@ import type {
 } from '../types';
 import { HYGIENE_KIND_LABELS } from '../types';
 
+type InventorySection = 'medication' | 'hygiene' | 'family_bundle';
 type LogisticsViewMode = 'by_patient' | 'consolidated';
-type LogisticsFilter =
-  | 'all'
-  | 'urgent'
-  | 'week'
-  | 'family'
-  | 'pharmacy'
-  | 'medication'
-  | 'hygiene';
+type LogisticsFilter = 'all' | 'urgent' | 'week' | 'family' | 'pharmacy';
 
 const HYGIENE_PRESETS: Array<{
   kind: HygieneKind;
@@ -252,13 +247,28 @@ interface ConsolidatedMoleculeGroup {
 }
 
 export function MedicationInventoryPage() {
-  const { activeTenant, activeTenantId, profile, residents, canEdit } = useApp();
+  const {
+    activeTenant,
+    profile,
+    residents,
+    canEdit,
+    scopeTenantIds,
+    isAllResidencesView,
+    resolveWriteTenantId,
+    tenants,
+  } = useApp();
   const canEditMeds = canEdit('medications');
+  const tenantNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    tenants.forEach((t) => map.set(t.id, t.name));
+    return map;
+  }, [tenants]);
 
   const [displayMode, setDisplayMode] = useViewDisplayMode('meds_logistics', 'table');
   const [medications, setMedications] = useState<Medication[]>([]);
   const [logs, setLogs] = useState<MedicationLog[]>([]);
 
+  const [inventorySection, setInventorySection] = useState<InventorySection>('medication');
   const [viewMode, setViewMode] = useState<LogisticsViewMode>('by_patient');
   const [filter, setFilter] = useState<LogisticsFilter>('all');
   const [targetCycleDays, setTargetCycleDays] = useState<15 | 30 | 60>(30);
@@ -311,14 +321,22 @@ export function MedicationInventoryPage() {
   const [sendingBundleId, setSendingBundleId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!activeTenantId) return;
-    const u1 = subscribeMedications(activeTenantId, null, setMedications);
-    const u2 = subscribeMedicationLogs(activeTenantId, null, setLogs);
+    if (!scopeTenantIds.length) return;
+    const u1 = subscribeMergedByTenant(
+      scopeTenantIds,
+      (tid, emit) => subscribeMedications(tid, null, emit),
+      setMedications
+    );
+    const u2 = subscribeMergedByTenant(
+      scopeTenantIds,
+      (tid, emit) => subscribeMedicationLogs(tid, null, emit),
+      setLogs
+    );
     return () => {
       u1();
       u2();
     };
-  }, [activeTenantId]);
+  }, [scopeTenantIds]);
 
   const enrichedItems = useMemo<EnrichedMedicationItem[]>(() => {
     const now = Date.now();
@@ -343,24 +361,41 @@ export function MedicationInventoryPage() {
       });
   }, [medications, logs, residents, targetCycleDays]);
 
+  const sectionItems = useMemo(() => {
+    if (inventorySection === 'family_bundle') {
+      return enrichedItems.filter((item) => {
+        if ((item.med.supplySource || 'family') !== 'family') return false;
+        return (
+          item.forecast.urgency === 'out_of_stock' ||
+          item.forecast.urgency === 'critical' ||
+          item.forecast.urgency === 'reorder_now' ||
+          item.forecast.urgency === 'upcoming'
+        );
+      });
+    }
+    return enrichedItems.filter(
+      (item) => getInventoryCategory(item.med) === inventorySection
+    );
+  }, [enrichedItems, inventorySection]);
+
   const kpis = useMemo(() => {
-    const urgentCount = enrichedItems.filter(
+    const urgentCount = sectionItems.filter(
       (i) =>
         i.forecast.urgency === 'out_of_stock' ||
         i.forecast.urgency === 'critical' ||
         i.forecast.urgency === 'reorder_now'
     ).length;
 
-    const next7DaysCount = enrichedItems.filter((i) => {
+    const next7DaysCount = sectionItems.filter((i) => {
       if (!i.forecast.reorderDateMs) return false;
       return i.forecast.reorderDateMs <= Date.now() + 7 * 86_400_000;
     }).length;
 
     const totalDailyUnits = Number(
-      enrichedItems.reduce((sum, i) => sum + i.forecast.effectiveDailyUnits, 0).toFixed(1)
+      sectionItems.reduce((sum, i) => sum + i.forecast.effectiveDailyUnits, 0).toFixed(1)
     );
 
-    const totalBoxesForCycle = enrichedItems.reduce(
+    const totalBoxesForCycle = sectionItems.reduce(
       (sum, i) => sum + i.forecast.boxesNeededForCycle,
       0
     );
@@ -370,12 +405,13 @@ export function MedicationInventoryPage() {
       next7DaysCount,
       totalDailyUnits,
       totalBoxesForCycle,
+      itemCount: sectionItems.length,
     };
-  }, [enrichedItems]);
+  }, [sectionItems]);
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return enrichedItems.filter((item) => {
+    return sectionItems.filter((item) => {
       const { med, forecast } = item;
       if (filter === 'urgent') {
         if (
@@ -393,10 +429,6 @@ export function MedicationInventoryPage() {
         if ((med.supplySource || 'family') !== 'family') return false;
       } else if (filter === 'pharmacy') {
         if (med.supplySource !== 'pharmacy') return false;
-      } else if (filter === 'medication') {
-        if (getInventoryCategory(med) !== 'medication') return false;
-      } else if (filter === 'hygiene') {
-        if (getInventoryCategory(med) !== 'hygiene') return false;
       }
 
       if (!q) return true;
@@ -407,7 +439,7 @@ export function MedicationInventoryPage() {
         (med.hygieneKind ? HYGIENE_KIND_LABELS[med.hygieneKind].toLowerCase().includes(q) : false)
       );
     });
-  }, [enrichedItems, filter, search]);
+  }, [sectionItems, filter, search]);
 
   /** Listas consolidadas: todo lo pendiente de abasto familiar por adulto mayor */
   const familyRestockBundles = useMemo(() => {
@@ -555,7 +587,7 @@ export function MedicationInventoryPage() {
     for (let w = 1; w <= 6; w++) {
       const maxDays = w * 7;
       const minDays = (w - 1) * 7;
-      const countInWeek = enrichedItems.filter((item) => {
+      const countInWeek = sectionItems.filter((item) => {
         const d = item.forecast.daysRemaining;
         if (d == null) return false;
         return w === 1 ? d <= maxDays : d > minDays && d <= maxDays;
@@ -571,24 +603,24 @@ export function MedicationInventoryPage() {
     const urgencyBreakdown = [
       {
         label: 'Agotados / Críticos (≤ 2 días)',
-        value: enrichedItems.filter(
+        value: sectionItems.filter(
           (i) => i.forecast.urgency === 'out_of_stock' || i.forecast.urgency === 'critical'
         ).length,
         tone: 'terracotta' as const,
       },
       {
         label: 'En ventana de pedido inmediato',
-        value: enrichedItems.filter((i) => i.forecast.urgency === 'reorder_now').length,
+        value: sectionItems.filter((i) => i.forecast.urgency === 'reorder_now').length,
         tone: 'amber' as const,
       },
       {
         label: 'Próximo ciclo (7 a 12 días)',
-        value: enrichedItems.filter((i) => i.forecast.urgency === 'upcoming').length,
+        value: sectionItems.filter((i) => i.forecast.urgency === 'upcoming').length,
         tone: 'sage' as const,
       },
       {
         label: 'Abasto holgado (> 12 días)',
-        value: enrichedItems.filter((i) => i.forecast.urgency === 'healthy').length,
+        value: sectionItems.filter((i) => i.forecast.urgency === 'healthy').length,
         tone: 'sage' as const,
       },
     ];
@@ -596,20 +628,20 @@ export function MedicationInventoryPage() {
     const sourceBreakdown = [
       {
         label: 'Abasto provisto por Familiar',
-        value: enrichedItems.filter((i) => (i.med.supplySource || 'family') === 'family')
+        value: sectionItems.filter((i) => (i.med.supplySource || 'family') === 'family')
           .length,
         tone: 'sage' as const,
       },
       {
         label: 'Compra directa del Asilo / Farmacia',
-        value: enrichedItems.filter((i) => i.med.supplySource === 'pharmacy').length,
+        value: sectionItems.filter((i) => i.med.supplySource === 'pharmacy').length,
         tone: 'amber' as const,
       },
     ];
 
     // Polifarmacia por paciente
     const byResidentCount = new Map<string, { name: string; count: number; dailyUnits: number }>();
-    for (const i of enrichedItems) {
+    for (const i of sectionItems) {
       const cur = byResidentCount.get(i.med.residentId) || {
         name: i.med.residentName,
         count: 0,
@@ -669,7 +701,7 @@ export function MedicationInventoryPage() {
     ];
 
     return { depletionSeries, urgencyBreakdown, sourceBreakdown, findings };
-  }, [enrichedItems, consolidatedGroups, kpis, targetCycleDays]);
+  }, [sectionItems, consolidatedGroups, kpis, targetCycleDays]);
 
   const handleExportExcel = () => {
     exportRowsToCsv(
@@ -785,9 +817,11 @@ export function MedicationInventoryPage() {
 
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeTenantId || !canEditMeds) return;
+    if (!canEditMeds) return;
     const res = residents.find((r) => r.id === (formResidentId || residents[0]?.id));
     if (!res) return;
+    const tenantId = resolveWriteTenantId(editingMed?.tenantId || res.tenantId);
+    if (!tenantId) return;
 
     setSavingConfig(true);
     try {
@@ -807,7 +841,7 @@ export function MedicationInventoryPage() {
       );
 
       await saveMedication(
-        activeTenantId,
+        tenantId,
         {
           residentId: res.id,
           residentName: res.fullName,
@@ -858,12 +892,14 @@ export function MedicationInventoryPage() {
   };
 
   const handleConfirmRestock = async () => {
-    if (!activeTenantId || !restockTarget || !canEditMeds) return;
+    if (!restockTarget || !canEditMeds) return;
+    const tenantId = resolveWriteTenantId(restockTarget.med.tenantId);
+    if (!tenantId) return;
     setSavingRestock(true);
     try {
       if (restockMode === 'set_exact') {
         await restockMedication(
-          activeTenantId,
+          tenantId,
           restockTarget.med.id,
           Math.max(0, Number(unitsInput) || 0),
           restockTarget.med.stockCount,
@@ -875,7 +911,7 @@ export function MedicationInventoryPage() {
             ? Math.max(1, Number(boxesCount) || 1) * restockTarget.forecast.unitsPerBox
             : Math.max(1, Number(unitsInput) || 0);
         await restockMedication(
-          activeTenantId,
+          tenantId,
           restockTarget.med.id,
           added,
           restockTarget.med.stockCount,
@@ -892,7 +928,7 @@ export function MedicationInventoryPage() {
   };
 
   const handleSendConsolidatedFamilyList = async (residentId: string) => {
-    if (!activeTenantId || !profile || !canEditMeds) return;
+    if (!profile || !canEditMeds) return;
 
     const bundle = familyRestockBundles.find((b) => b.residentId === residentId);
     const fallbackItems = enrichedItems.filter(
@@ -909,11 +945,15 @@ export function MedicationInventoryPage() {
       setFeedback('No hay insumos pendientes de abasto familiar para este adulto mayor.');
       return;
     }
+    const tenantId = resolveWriteTenantId(
+      items[0].med.tenantId || residents.find((r) => r.id === residentId)?.tenantId
+    );
+    if (!tenantId) return;
 
     setSendingBundleId(residentId);
     try {
       await sendConsolidatedFamilyRestockRequest({
-        tenantId: activeTenantId,
+        tenantId,
         residentId,
         residentName: items[0].med.residentName,
         residentFamilyIds: items[0].familyUserIds,
@@ -934,10 +974,12 @@ export function MedicationInventoryPage() {
   };
 
   const handleRecordHygieneUsage = async (item: EnrichedMedicationItem) => {
-    if (!activeTenantId || !profile || !canEditMeds) return;
+    if (!profile || !canEditMeds) return;
+    const tenantId = resolveWriteTenantId(item.med.tenantId);
+    if (!tenantId) return;
     const units = item.forecast.unitsPerDose || 1;
     await recordSupplyUsage({
-      tenantId: activeTenantId,
+      tenantId,
       item: item.med,
       unitsUsed: units,
       notes: 'Salida de higiene / consumo diario',
@@ -948,31 +990,49 @@ export function MedicationInventoryPage() {
     );
   };
 
+  const medSectionCount = useMemo(
+    () => enrichedItems.filter((i) => getInventoryCategory(i.med) === 'medication').length,
+    [enrichedItems]
+  );
+  const hygieneSectionCount = useMemo(
+    () => enrichedItems.filter((i) => getInventoryCategory(i.med) === 'hygiene').length,
+    [enrichedItems]
+  );
+
+  const filteredFamilyBundles = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return familyRestockBundles;
+    return familyRestockBundles.filter(
+      (b) =>
+        b.residentName.toLowerCase().includes(q) ||
+        b.roomNumber.toLowerCase().includes(q) ||
+        b.items.some((i) => i.med.name.toLowerCase().includes(q))
+    );
+  }, [familyRestockBundles, search]);
+
   return (
     <div className="space-y-6">
       <PageHeaderWithViewToggle
         mode={displayMode}
         onModeChange={setDisplayMode}
         actions={
-          canEditMeds && residents.length > 0 ? (
-            <>
-              <button
-                type="button"
-                onClick={() => openCreateModal('hygiene')}
-                className="btn-secondary shrink-0"
-              >
-                <Droplets className="w-4 h-4 text-sage-700" />
-                Alta Higiene
-              </button>
-              <button
-                type="button"
-                onClick={() => openCreateModal('medication')}
-                className="btn-primary shrink-0"
-              >
+          canEditMeds &&
+          residents.length > 0 &&
+          inventorySection !== 'family_bundle' ? (
+            <button
+              type="button"
+              onClick={() =>
+                openCreateModal(inventorySection === 'hygiene' ? 'hygiene' : 'medication')
+              }
+              className="btn-primary shrink-0"
+            >
+              {inventorySection === 'hygiene' ? (
+                <Droplets className="w-4 h-4" />
+              ) : (
                 <Plus className="w-5 h-5" />
-                Alta Medicamento
-              </button>
-            </>
+              )}
+              {inventorySection === 'hygiene' ? 'Alta Higiene' : 'Alta Medicamento'}
+            </button>
           ) : undefined
         }
       />
@@ -990,63 +1050,71 @@ export function MedicationInventoryPage() {
         </div>
       )}
 
-      {/* Listas consolidadas: una sola notificación por adulto mayor */}
-      {canEditMeds && familyRestockBundles.length > 0 && displayMode !== 'metrics' && (
-        <section className="card-warm p-5 border-2 border-sage-200 bg-sage-50/40 space-y-3">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-sage-600 text-white flex items-center justify-center shrink-0">
-              <Sparkles className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="text-base font-extrabold text-ink">
-                Listas consolidadas para familiares
-              </h3>
-              <p className="text-xs text-ink-muted mt-0.5">
-                Envía en <strong>una sola notificación</strong> todos los medicamentos e insumos de higiene que cada adulto mayor necesita resurtir, sin saturar al familiar.
-              </p>
-            </div>
-          </div>
+      {/* Secciones: Medicamento · Higiene · Consolidado familias */}
+      <div className="grid grid-cols-3 gap-1.5 bg-cream-100 p-1 rounded-2xl border border-cream-200">
+        {(
+          [
+            {
+              id: 'medication' as const,
+              label: 'Medicamento',
+              count: medSectionCount,
+              icon: Pill,
+            },
+            {
+              id: 'hygiene' as const,
+              label: 'Higiene',
+              count: hygieneSectionCount,
+              icon: Droplets,
+            },
+            {
+              id: 'family_bundle' as const,
+              label: 'Consolidado familias',
+              count: familyRestockBundles.length,
+              icon: Sparkles,
+            },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = inventorySection === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setInventorySection(tab.id);
+                setFilter('all');
+                setSearch('');
+                if (tab.id === 'family_bundle') setViewMode('by_patient');
+              }}
+              className={`min-h-[46px] px-2 sm:px-3 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 sm:gap-2 transition ${
+                active
+                  ? 'bg-white text-ink shadow-xs'
+                  : 'text-ink-muted hover:text-ink'
+              }`}
+            >
+              <Icon
+                className={`w-4 h-4 shrink-0 ${
+                  active
+                    ? tab.id === 'hygiene'
+                      ? 'text-amber-700'
+                      : 'text-sage-700'
+                    : ''
+                }`}
+              />
+              <span className="truncate">{tab.label}</span>
+              <span
+                className={`hidden sm:inline-flex min-w-[1.25rem] h-5 px-1.5 rounded-full text-[10px] font-bold items-center justify-center ${
+                  active ? 'bg-sage-100 text-sage-800' : 'bg-cream-50 text-ink-soft'
+                }`}
+              >
+                {tab.count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
 
-          <div className="space-y-2.5">
-            {familyRestockBundles.map((bundle) => {
-              const meds = bundle.items.filter(
-                (i) => getInventoryCategory(i.med) === 'medication'
-              ).length;
-              const hyg = bundle.items.length - meds;
-              return (
-                <div
-                  key={bundle.residentId}
-                  className="p-3.5 rounded-2xl bg-white border border-cream-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-extrabold text-ink">
-                      Hab. {bundle.roomNumber} · {bundle.residentName}
-                    </p>
-                    <p className="text-xs text-ink-muted mt-0.5">
-                      {bundle.items.length} ítems pendientes
-                      {meds ? ` · ${meds} medicamento(s)` : ''}
-                      {hyg ? ` · ${hyg} de higiene` : ''}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={sendingBundleId === bundle.residentId}
-                    onClick={() => handleSendConsolidatedFamilyList(bundle.residentId)}
-                    className="btn-primary !min-h-[40px] !py-2 !px-4 text-xs shrink-0"
-                  >
-                    <BellRing className="w-4 h-4" />
-                    {sendingBundleId === bundle.residentId
-                      ? 'Enviando...'
-                      : 'Enviar lista única'}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* KPIs de Planeación Logística */}
+      {/* KPIs de la sección activa */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div className="card-warm p-5 border-terracotta-100 bg-terracotta-50/40">
           <div className="flex items-center justify-between text-terracotta-700">
@@ -1059,21 +1127,43 @@ export function MedicationInventoryPage() {
 
         <div className="card-warm p-5">
           <div className="flex items-center justify-between text-amber-800">
-            <span className="text-xs font-bold">Pedidos en Próximos 7 Días</span>
-            <CalendarClock className="w-4 h-4" />
+            <span className="text-xs font-bold">
+              {inventorySection === 'family_bundle'
+                ? 'Listas pendientes'
+                : 'Pedidos en Próximos 7 Días'}
+            </span>
+            {inventorySection === 'family_bundle' ? (
+              <Users className="w-4 h-4" />
+            ) : (
+              <CalendarClock className="w-4 h-4" />
+            )}
           </div>
-          <p className="text-3xl font-extrabold text-ink mt-1">{kpis.next7DaysCount}</p>
-          <p className="text-[11px] text-ink-muted mt-1">Tratamientos por programar compra</p>
+          <p className="text-3xl font-extrabold text-ink mt-1">
+            {inventorySection === 'family_bundle'
+              ? familyRestockBundles.length
+              : kpis.next7DaysCount}
+          </p>
+          <p className="text-[11px] text-ink-muted mt-1">
+            {inventorySection === 'family_bundle'
+              ? 'Adultos mayores por notificar'
+              : 'Tratamientos por programar compra'}
+          </p>
         </div>
 
         <div className="card-warm p-5">
           <div className="flex items-center justify-between text-ink-muted">
-            <span className="text-xs font-bold">Consumo Diario en Sede</span>
+            <span className="text-xs font-bold">
+              {inventorySection === 'family_bundle' ? 'Ítems a resurtir' : 'Consumo Diario'}
+            </span>
             <TrendingDown className="w-4 h-4 text-sage-600" />
           </div>
-          <p className="text-3xl font-extrabold text-ink mt-1">{kpis.totalDailyUnits}</p>
+          <p className="text-3xl font-extrabold text-ink mt-1">
+            {inventorySection === 'family_bundle' ? kpis.itemCount : kpis.totalDailyUnits}
+          </p>
           <p className="text-[11px] text-ink-muted mt-1">
-            Unidades/día (~{Math.ceil(kpis.totalDailyUnits * 30)} al mes)
+            {inventorySection === 'family_bundle'
+              ? 'Medicamentos e higiene pendientes'
+              : `Unidades/día (~${Math.ceil(kpis.totalDailyUnits * 30)} al mes)`}
           </p>
         </div>
 
@@ -1093,7 +1183,7 @@ export function MedicationInventoryPage() {
       {/* Controles de Horizonte y Filtros */}
       <div className="card-warm p-4 space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          {displayMode === 'cards' ? (
+          {inventorySection !== 'family_bundle' && displayMode === 'cards' ? (
             <div className="grid grid-cols-2 gap-1.5 bg-cream-100 p-1 rounded-2xl border border-cream-200">
               <button
                 type="button"
@@ -1105,7 +1195,7 @@ export function MedicationInventoryPage() {
                 }`}
               >
                 <Users className="w-4 h-4 text-sage-700" />
-                Cronograma por Paciente ({filteredItems.length})
+                Por paciente ({filteredItems.length})
               </button>
               <button
                 type="button"
@@ -1117,38 +1207,42 @@ export function MedicationInventoryPage() {
                 }`}
               >
                 <Boxes className="w-4 h-4 text-sage-700" />
-                Consolidado de Almacén ({consolidatedGroups.length})
+                Por producto ({consolidatedGroups.length})
               </button>
             </div>
           ) : (
             <div className="text-xs font-bold text-ink-muted">
-              {displayMode === 'table'
-                ? 'Sábana logística estilo hoja de cálculo · Ordena por columna o descarga CSV'
-                : 'Análisis predictivo de agotamiento en el tiempo y hallazgos de almacén'}
+              {inventorySection === 'family_bundle'
+                ? 'Una sola lista de resurtido por adulto mayor · sin saturar al familiar'
+                : displayMode === 'table'
+                  ? 'Sábana logística estilo hoja de cálculo · Ordena por columna o descarga CSV'
+                  : 'Análisis predictivo de agotamiento en el tiempo y hallazgos de almacén'}
             </div>
           )}
 
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-bold text-ink-muted whitespace-nowrap">
-              Calcular pedido para cubrir:
-            </span>
-            <div className="flex items-center gap-1 bg-cream-100 p-1 rounded-xl border border-cream-200">
-              {([15, 30, 60] as const).map((days) => (
-                <button
-                  key={days}
-                  type="button"
-                  onClick={() => setTargetCycleDays(days)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition ${
-                    targetCycleDays === days
-                      ? 'bg-sage-600 text-white'
-                      : 'text-ink-muted hover:text-ink'
-                  }`}
-                >
-                  {days} días
-                </button>
-              ))}
+          {inventorySection !== 'family_bundle' && (
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold text-ink-muted whitespace-nowrap">
+                Calcular pedido para cubrir:
+              </span>
+              <div className="flex items-center gap-1 bg-cream-100 p-1 rounded-xl border border-cream-200">
+                {([15, 30, 60] as const).map((days) => (
+                  <button
+                    key={days}
+                    type="button"
+                    onClick={() => setTargetCycleDays(days)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition ${
+                      targetCycleDays === days
+                        ? 'bg-sage-600 text-white'
+                        : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    {days} días
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
         <div className="flex flex-col sm:flex-row gap-3">
@@ -1158,46 +1252,143 @@ export function MedicationInventoryPage() {
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar por medicamento, gramaje o nombre del adulto mayor..."
+              placeholder={
+                inventorySection === 'family_bundle'
+                  ? 'Buscar adulto mayor, habitación o ítem pendiente...'
+                  : inventorySection === 'hygiene'
+                    ? 'Buscar insumo de higiene o adulto mayor...'
+                    : 'Buscar medicamento, gramaje o adulto mayor...'
+              }
               className="input-warm pl-11 !min-h-[44px] !py-2 text-sm"
             />
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
+          {inventorySection !== 'family_bundle' && (
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
               {(
                 [
                   { id: 'all', label: 'Todos' },
-                  { id: 'medication', label: 'Medicamentos' },
-                  { id: 'hygiene', label: 'Higiene' },
                   { id: 'urgent', label: `Urgentes (${kpis.urgentCount})` },
                   { id: 'week', label: 'Esta semana' },
                   { id: 'family', label: 'Abasto Familiar' },
                   { id: 'pharmacy', label: 'Compra Asilo' },
                 ] as const
               ).map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setFilter(f.id)}
-                className={`min-h-[42px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap transition ${
-                  filter === f.id
-                    ? 'bg-sage-600 text-white'
-                    : 'bg-cream-50 text-ink-muted hover:bg-cream-100'
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setFilter(f.id)}
+                  className={`min-h-[42px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap transition ${
+                    filter === f.id
+                      ? 'bg-sage-600 text-white'
+                      : 'bg-cream-50 text-ink-muted hover:bg-cream-100'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
+      {/* Vista dedicada: consolidado para familias (modo tarjetas) */}
+      {inventorySection === 'family_bundle' && displayMode === 'cards' && (
+        <section className="space-y-3">
+          {filteredFamilyBundles.length === 0 ? (
+            <div className="card-warm p-10 text-center text-sm text-ink-muted">
+              No hay listas pendientes de resurtido familiar en este momento.
+            </div>
+          ) : (
+            filteredFamilyBundles.map((bundle) => {
+              const meds = bundle.items.filter(
+                (i) => getInventoryCategory(i.med) === 'medication'
+              ).length;
+              const hyg = bundle.items.length - meds;
+              return (
+                <div
+                  key={bundle.residentId}
+                  className="card-warm p-5 space-y-3 border border-cream-200"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-base font-extrabold text-ink">
+                        Hab. {bundle.roomNumber} · {bundle.residentName}
+                      </p>
+                      <p className="text-xs text-ink-muted mt-0.5">
+                        {bundle.items.length} ítems pendientes
+                        {meds ? ` · ${meds} medicamento(s)` : ''}
+                        {hyg ? ` · ${hyg} de higiene` : ''}
+                      </p>
+                    </div>
+                    {canEditMeds && (
+                      <button
+                        type="button"
+                        disabled={sendingBundleId === bundle.residentId}
+                        onClick={() => handleSendConsolidatedFamilyList(bundle.residentId)}
+                        className="btn-primary !min-h-[40px] !py-2 !px-4 text-xs shrink-0"
+                      >
+                        <BellRing className="w-4 h-4" />
+                        {sendingBundleId === bundle.residentId
+                          ? 'Enviando...'
+                          : 'Enviar lista única'}
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {bundle.items.map((item) => {
+                      const isHyg = getInventoryCategory(item.med) === 'hygiene';
+                      const uMeta = URGENCY_META[item.forecast.urgency];
+                      return (
+                        <div
+                          key={item.med.id}
+                          className="px-3.5 py-3 rounded-xl bg-cream-50 border border-cream-200 flex items-start gap-2.5"
+                        >
+                          {isHyg ? (
+                            <Droplets className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                          ) : (
+                            <Pill className="w-4 h-4 text-sage-700 shrink-0 mt-0.5" />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-bold text-ink truncate">
+                              {item.med.name}
+                              {item.med.dosage && item.med.dosage !== '—'
+                                ? ` · ${item.med.dosage}`
+                                : ''}
+                            </p>
+                            <p className="text-[11px] text-ink-muted mt-0.5">
+                              Stock {item.med.stockCount} {item.med.unit}
+                              {item.forecast.daysRemaining != null
+                                ? ` · ${item.forecast.daysRemaining}d restantes`
+                                : ''}
+                            </p>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold shrink-0 ${uMeta.badgeClass}`}
+                          >
+                            {uMeta.label}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </section>
+      )}
+
       {/* MODO 1: TARJETAS (CARDS) */}
-      {displayMode === 'cards' && viewMode === 'by_patient' && (
+      {inventorySection !== 'family_bundle' &&
+        displayMode === 'cards' &&
+        viewMode === 'by_patient' && (
         <div className="space-y-3.5">
           {filteredItems.length === 0 ? (
             <div className="card-warm p-10 text-center text-sm text-ink-muted">
-              No hay medicamentos registrados que coincidan con este filtro logístico.
+              {inventorySection === 'hygiene'
+                ? 'No hay insumos de higiene que coincidan con este filtro.'
+                : 'No hay medicamentos registrados que coincidan con este filtro logístico.'}
             </div>
           ) : (
             filteredItems.map((item) => {
@@ -1244,6 +1435,11 @@ export function MedicationInventoryPage() {
                         >
                           Hab. {roomNumber} · {med.residentName} →
                         </Link>
+                        {isAllResidencesView && (
+                          <span className="text-[11px] font-bold text-ink-soft">
+                            {tenantNameById.get(med.tenantId) || 'Sede'}
+                          </span>
+                        )}
                       </div>
 
                       <h3 className="text-lg font-extrabold text-ink flex items-center gap-2">
@@ -1355,17 +1551,6 @@ export function MedicationInventoryPage() {
                           Registrar Entrada / Conteo
                         </button>
 
-                        {(med.supplySource || 'family') === 'family' && (
-                          <button
-                            type="button"
-                            disabled={sendingBundleId === med.residentId}
-                            onClick={() => handleSendConsolidatedFamilyList(med.residentId)}
-                            className="btn-secondary !min-h-[38px] !py-1.5 !px-3.5 text-xs"
-                          >
-                            <BellRing className="w-3.5 h-3.5 text-sage-700" />
-                            Enviar lista consolidada
-                          </button>
-                        )}
                         {getInventoryCategory(med) === 'hygiene' && (
                           <button
                             type="button"
@@ -1395,11 +1580,13 @@ export function MedicationInventoryPage() {
         </div>
       )}
 
-      {displayMode === 'cards' && viewMode === 'consolidated' && (
+      {inventorySection !== 'family_bundle' &&
+        displayMode === 'cards' &&
+        viewMode === 'consolidated' && (
         <div className="space-y-4">
           {consolidatedGroups.length === 0 ? (
             <div className="card-warm p-10 text-center text-sm text-ink-muted">
-              No hay medicamentos para consolidar con este criterio.
+              No hay productos para agrupar con este criterio.
             </div>
           ) : (
             consolidatedGroups.map((group) => {
@@ -1503,8 +1690,18 @@ export function MedicationInventoryPage() {
       {/* MODO 2: LISTA TIPO EXCEL DE INVENTARIO Y RESURTIDO */}
       {displayMode === 'table' && (
         <ExcelTableCard
-          title="Sábana Logística de Inventario y Fechas de Resurtido"
-          subtitle="Vista compacta tipo Excel con proyección de días restantes, fecha de agotamiento y pedido sugerido."
+          title={
+            inventorySection === 'family_bundle'
+              ? 'Pendientes de resurtido familiar'
+              : inventorySection === 'hygiene'
+                ? 'Inventario de higiene'
+                : 'Inventario de medicamentos'
+          }
+          subtitle={
+            inventorySection === 'family_bundle'
+              ? 'Ítems a incluir en la lista única que se envía al familiar.'
+              : 'Vista compacta tipo Excel con proyección de días restantes, fecha de agotamiento y pedido sugerido.'
+          }
           rowCount={sortedTableItems.length}
           onExportCsv={handleExportExcel}
         >
@@ -1654,23 +1851,26 @@ export function MedicationInventoryPage() {
                       >
                         + Stock
                       </button>
-                      {(med.supplySource || 'family') === 'family' && (
+                      {inventorySection === 'family_bundle' &&
+                        (med.supplySource || 'family') === 'family' && (
+                          <button
+                            type="button"
+                            onClick={() => handleSendConsolidatedFamilyList(med.residentId)}
+                            className="px-2 py-1 rounded-lg bg-cream-100 text-ink text-[11px] font-bold hover:bg-cream-200"
+                            title="Enviar lista consolidada al familiar"
+                          >
+                            Lista
+                          </button>
+                        )}
+                      {inventorySection !== 'family_bundle' && (
                         <button
                           type="button"
-                          onClick={() => handleSendConsolidatedFamilyList(med.residentId)}
-                          className="px-2 py-1 rounded-lg bg-cream-100 text-ink text-[11px] font-bold hover:bg-cream-200"
-                          title="Enviar lista consolidada al familiar"
+                          onClick={() => openEditModal(med)}
+                          className="px-2 py-1 rounded-lg text-ink-muted hover:bg-cream-100 text-[11px] font-bold"
                         >
-                          Lista
+                          Editar
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(med)}
-                        className="px-2 py-1 rounded-lg text-ink-muted hover:bg-cream-100 text-[11px] font-bold"
-                      >
-                        Editar
-                      </button>
                     </td>
                   )}
                 </tr>

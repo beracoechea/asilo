@@ -40,6 +40,34 @@ import {
 
 export const SUPER_ADMIN_EMAIL = 'jofraber203@gmail.com';
 
+/**
+ * Combina listeners de varias residencias en una sola lista (concentrado).
+ * Cada emit parcial se fusiona por tenantId.
+ */
+export function subscribeMergedByTenant<T>(
+  tenantIds: string[],
+  subscribeOne: (tenantId: string, emit: (rows: T[]) => void) => Unsubscribe,
+  onChange: (rows: T[]) => void
+): Unsubscribe {
+  const uniqueIds = Array.from(new Set(tenantIds.filter(Boolean)));
+  if (uniqueIds.length === 0) {
+    onChange([]);
+    return () => {};
+  }
+  if (uniqueIds.length === 1) {
+    return subscribeOne(uniqueIds[0], onChange);
+  }
+
+  const bucket = new Map<string, T[]>();
+  const unsubs = uniqueIds.map((tid) =>
+    subscribeOne(tid, (rows) => {
+      bucket.set(tid, rows);
+      onChange(Array.from(bucket.values()).flat());
+    })
+  );
+  return () => unsubs.forEach((u) => u());
+}
+
 export const DEFAULT_TENANT_SETTINGS: TenantSettings = {
   currency: 'MXN',
   monthlyBaseFee: 18500,
@@ -537,7 +565,14 @@ export function subscribeResidents(
   const colRef = collection(db, 'tenants', tenantId, 'residents');
   return onSnapshot(colRef, (snap) => {
     const list = snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<Resident, 'id'>) }))
+      .map((d) => {
+        const data = d.data() as Omit<Resident, 'id'>;
+        return {
+          id: d.id,
+          ...data,
+          tenantId: data.tenantId || tenantId,
+        };
+      })
       .sort((a, b) => a.roomNumber.localeCompare(b.roomNumber, undefined, { numeric: true }));
     cb(list);
   });
@@ -906,7 +941,10 @@ export function subscribeMedications(
   const q = residentId ? query(colRef, where('residentId', '==', residentId)) : colRef;
   return onSnapshot(q, (snap) => {
     const list = snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<Medication, 'id'>) }))
+      .map((d) => {
+        const data = d.data() as Omit<Medication, 'id'>;
+        return { id: d.id, ...data, tenantId: data.tenantId || tenantId };
+      })
       .sort((a, b) => a.name.localeCompare(b.name));
     cb(list);
   });
@@ -924,7 +962,10 @@ export function subscribeMedicationLogs(
 
   return onSnapshot(q, (snap) => {
     const list = snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<MedicationLog, 'id'>) }))
+      .map((d) => {
+        const data = d.data() as Omit<MedicationLog, 'id'>;
+        return { id: d.id, ...data, tenantId: data.tenantId || tenantId };
+      })
       .sort((a, b) => b.administeredAt - a.administeredAt);
     cb(list);
   });
@@ -1430,7 +1471,10 @@ export function subscribeShiftHandoffs(
     limit(50)
   );
   return onSnapshot(q, (snap) => {
-    const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ShiftHandoff, 'id'>) }));
+    const list = snap.docs.map((d) => {
+      const data = d.data() as Omit<ShiftHandoff, 'id'>;
+      return { id: d.id, ...data, tenantId: data.tenantId || tenantId };
+    });
     cb(list);
   });
 }
@@ -1498,7 +1542,10 @@ export function subscribeAppointments(
 
   return onSnapshot(q, (snap) => {
     const list = snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<Appointment, 'id'>) }))
+      .map((d) => {
+        const data = d.data() as Omit<Appointment, 'id'>;
+        return { id: d.id, ...data, tenantId: data.tenantId || tenantId };
+      })
       .sort((a, b) => a.scheduledAt - b.scheduledAt);
     cb(list);
   });
@@ -1548,7 +1595,10 @@ export function subscribeNotifications(
     );
     return onSnapshot(q, (snap) => {
       const list = snap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as Omit<AppNotification, 'id'>) }))
+        .map((d) => {
+          const data = d.data() as Omit<AppNotification, 'id'>;
+          return { id: d.id, ...data, tenantId: data.tenantId || tenantId };
+        })
         .sort((a, b) => b.createdAt - a.createdAt);
       cb(list);
     });
@@ -1561,7 +1611,10 @@ export function subscribeNotifications(
 
   return onSnapshot(q, (snap) => {
     const list = snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<AppNotification, 'id'>) }))
+      .map((d) => {
+        const data = d.data() as Omit<AppNotification, 'id'>;
+        return { id: d.id, ...data, tenantId: data.tenantId || tenantId };
+      })
       .sort((a, b) => b.createdAt - a.createdAt);
     cb(list);
   });
@@ -1622,7 +1675,10 @@ export function subscribePayments(
 
   return onSnapshot(q, (snap) => {
     const list = snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<PaymentRecord, 'id'>) }))
+      .map((d) => {
+        const data = d.data() as Omit<PaymentRecord, 'id'>;
+        return { id: d.id, ...data, tenantId: data.tenantId || tenantId };
+      })
       .sort((a, b) => b.createdAt - a.createdAt);
     cb(list);
   });

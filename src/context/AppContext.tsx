@@ -10,6 +10,7 @@ import {
   type User as FirebaseUser,
 } from 'firebase/auth';
 import { auth, initOptionalAnalytics } from '../lib/firebase';
+import { ALL_RESIDENCES_ID, isAllResidencesScope } from '../constants/tenants';
 import {
   resolveOrClaimUserProfile,
   subscribeUserProfile,
@@ -18,6 +19,7 @@ import {
   subscribeTenant,
   subscribeResidents,
   subscribeNotifications,
+  subscribeMergedByTenant,
   bootstrapInitialAdminAndTenant,
 } from '../services/firestore';
 import {
@@ -55,6 +57,12 @@ interface AppContextValue {
   tenants: Tenant[];
   activeTenant: Tenant | null;
   activeTenantId: string | null;
+  /** IDs de residencia en el alcance actual (1 o todas las asignadas) */
+  scopeTenantIds: string[];
+  isAllResidencesView: boolean;
+  /** Residencia concreta para altas/escrituras cuando el alcance es "todas" */
+  writeTenantId: string | null;
+  resolveWriteTenantId: (preferredTenantId?: string | null) => string | null;
   residents: Resident[];
   selectedResident: Resident | null;
   selectedResidentId: string | null;
@@ -92,7 +100,43 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | undefined>(undefined);
 
 const ACTIVE_TENANT_STORAGE_KEY = 'asilocare_active_tenant_id';
+const WRITE_TENANT_STORAGE_KEY = 'asilocare_write_tenant_id';
 const ACTIVE_RESIDENT_STORAGE_KEY = 'asilocare_selected_resident_id';
+
+function buildAllResidencesTenant(tenantsList: Tenant[]): Tenant {
+  return {
+    id: ALL_RESIDENCES_ID,
+    name: 'Todas las residencias',
+    code: 'TODAS',
+    address:
+      tenantsList.length > 0
+        ? `Concentrado de ${tenantsList.length} sedes asignadas`
+        : 'Sin residencias asignadas',
+    phone: '',
+    email: '',
+    capacity: tenantsList.reduce((s, t) => s + (t.capacity || 0), 0),
+    subscriptionStatus: 'active',
+    settings: tenantsList[0]?.settings || {
+      currency: 'MXN',
+      monthlyBaseFee: 18500,
+      timezone: 'America/Mexico_City',
+      visitingHours: 'Lunes a Domingo · 10:00 a 18:00 hrs',
+      allowFamilyNotes: true,
+      allowFamilyPayments: true,
+      vitalRanges: {
+        systolicMax: 140,
+        diastolicMax: 90,
+        heartRateMin: 50,
+        heartRateMax: 100,
+        glucoseMax: 180,
+        spo2Min: 92,
+        temperatureMax: 37.5,
+      },
+    },
+    createdAt: 0,
+    updatedAt: 0,
+  };
+}
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
@@ -100,6 +144,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [activeTenantId, setActiveTenantId] = useState<string | null>(() =>
     localStorage.getItem(ACTIVE_TENANT_STORAGE_KEY)
+  );
+  const [writeTenantId, setWriteTenantId] = useState<string | null>(() =>
+    localStorage.getItem(WRITE_TENANT_STORAGE_KEY)
   );
   const [activeTenant, setActiveTenant] = useState<Tenant | null>(null);
   const [residents, setResidents] = useState<Resident[]>([]);
@@ -136,14 +183,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     const availableIds = userTenants.map((t) => t.id);
     const savedTid = localStorage.getItem(ACTIVE_TENANT_STORAGE_KEY);
+    const canUseAll =
+      userDoc.role !== 'family' && availableIds.length > 1;
     const validTid =
-      savedTid && availableIds.includes(savedTid)
-        ? savedTid
-        : availableIds[0] || userDoc.tenantIds[0] || null;
+      savedTid === ALL_RESIDENCES_ID && canUseAll
+        ? ALL_RESIDENCES_ID
+        : savedTid && availableIds.includes(savedTid)
+          ? savedTid
+          : availableIds[0] || userDoc.tenantIds[0] || null;
 
     setActiveTenantId(validTid);
     if (validTid) {
       localStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, validTid);
+    }
+
+    const savedWriteTid = localStorage.getItem(WRITE_TENANT_STORAGE_KEY);
+    const nextWriteTid =
+      savedWriteTid && availableIds.includes(savedWriteTid)
+        ? savedWriteTid
+        : availableIds[0] || null;
+    setWriteTenantId(nextWriteTid);
+    if (nextWriteTid) {
+      localStorage.setItem(WRITE_TENANT_STORAGE_KEY, nextWriteTid);
     }
 
     if (userDoc.role === 'family') {
@@ -219,10 +280,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, [hydrateUserSession, applyUserDoc]);
 
-  // Escucha en tiempo real de la residencia activa
+  const isAllResidencesView = useMemo(
+    () => isAllResidencesScope(activeTenantId) && profile?.role !== 'family',
+    [activeTenantId, profile?.role]
+  );
+
+  const scopeTenantIds = useMemo(() => {
+    if (!profile) return [];
+    if (isAllResidencesView) return tenants.map((t) => t.id);
+    if (activeTenantId && !isAllResidencesScope(activeTenantId)) return [activeTenantId];
+    return tenants[0]?.id ? [tenants[0].id] : [];
+  }, [profile, isAllResidencesView, tenants, activeTenantId]);
+
+  // Escucha en tiempo real de la residencia activa (o concentrado)
   useEffect(() => {
     if (!activeTenantId || !profile) {
       setActiveTenant(null);
+      return;
+    }
+    if (isAllResidencesScope(activeTenantId)) {
+      setActiveTenant(buildAllResidencesTenant(tenants));
       return;
     }
     const unsub = subscribeTenant(activeTenantId, (tenant) => {
@@ -235,42 +312,57 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     });
     return () => unsub();
-  }, [activeTenantId, profile]);
+  }, [activeTenantId, profile, tenants]);
 
-  // Escucha en tiempo real de residentes permitidos
+  // Escucha en tiempo real de residentes permitidos (una sede o concentrado)
   useEffect(() => {
-    if (!activeTenantId || !profile) {
+    if (!profile || scopeTenantIds.length === 0) {
       setResidents([]);
       return;
     }
-    const unsub = subscribeResidents(activeTenantId, profile, (list) => {
-      setResidents(list);
-      if (profile.role === 'family' && list.length === 1) {
-        setSelectedResidentId(list[0].id);
-        localStorage.setItem(ACTIVE_RESIDENT_STORAGE_KEY, list[0].id);
-        if (list[0].tenantId && list[0].tenantId !== activeTenantId) {
-          setActiveTenantId(list[0].tenantId);
-          localStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, list[0].tenantId);
+    const unsub = subscribeMergedByTenant<Resident>(
+      scopeTenantIds,
+      (tid, emit) => subscribeResidents(tid, profile, emit),
+      (list) => {
+        const sorted = [...list].sort((a, b) =>
+          a.roomNumber.localeCompare(b.roomNumber, undefined, { numeric: true })
+        );
+        setResidents(sorted);
+        if (profile.role === 'family' && sorted.length === 1) {
+          setSelectedResidentId(sorted[0].id);
+          localStorage.setItem(ACTIVE_RESIDENT_STORAGE_KEY, sorted[0].id);
+          if (
+            sorted[0].tenantId &&
+            sorted[0].tenantId !== activeTenantId &&
+            !isAllResidencesScope(activeTenantId)
+          ) {
+            setActiveTenantId(sorted[0].tenantId);
+            localStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, sorted[0].tenantId);
+          }
         }
       }
-    });
+    );
     return () => unsub();
-  }, [activeTenantId, profile]);
+  }, [scopeTenantIds, profile, activeTenantId]);
 
   // Escucha en tiempo real de notificaciones
   useEffect(() => {
-    if (!activeTenantId || !profile) {
+    if (!profile || scopeTenantIds.length === 0) {
       setNotifications([]);
       return;
     }
-    const unsub = subscribeNotifications(
-      activeTenantId,
-      profile,
-      selectedResidentId,
-      (list) => setNotifications(list)
+    const unsub = subscribeMergedByTenant<AppNotification>(
+      scopeTenantIds,
+      (tid, emit) =>
+        subscribeNotifications(tid, profile, selectedResidentId, emit),
+      (list) => {
+        setNotifications(
+          [...list].sort((a, b) => b.createdAt - a.createdAt)
+        );
+      }
     );
     return () => unsub();
-  }, [activeTenantId, profile, selectedResidentId]);
+  }, [scopeTenantIds, profile, selectedResidentId]);
 
   // Escucha de Push Notifications en primer plano (FCM)
   useEffect(() => {
@@ -312,16 +404,45 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const selectTenant = useCallback((tenantId: string) => {
     setActiveTenantId(tenantId);
     localStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, tenantId);
+    if (!isAllResidencesScope(tenantId)) {
+      setWriteTenantId(tenantId);
+      localStorage.setItem(WRITE_TENANT_STORAGE_KEY, tenantId);
+    }
   }, []);
+
+  const resolveWriteTenantId = useCallback(
+    (preferredTenantId?: string | null) => {
+      if (preferredTenantId && !isAllResidencesScope(preferredTenantId)) {
+        return preferredTenantId;
+      }
+      if (writeTenantId && tenants.some((t) => t.id === writeTenantId)) {
+        return writeTenantId;
+      }
+      if (activeTenantId && !isAllResidencesScope(activeTenantId)) {
+        return activeTenantId;
+      }
+      return tenants[0]?.id || null;
+    },
+    [writeTenantId, tenants, activeTenantId]
+  );
 
   const selectResident = useCallback(
     (residentId: string) => {
       setSelectedResidentId(residentId);
       localStorage.setItem(ACTIVE_RESIDENT_STORAGE_KEY, residentId);
       const found = residents.find((r) => r.id === residentId);
-      if (found?.tenantId && found.tenantId !== activeTenantId) {
+      if (
+        found?.tenantId &&
+        found.tenantId !== activeTenantId &&
+        !isAllResidencesScope(activeTenantId)
+      ) {
         setActiveTenantId(found.tenantId);
         localStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, found.tenantId);
+        setWriteTenantId(found.tenantId);
+        localStorage.setItem(WRITE_TENANT_STORAGE_KEY, found.tenantId);
+      } else if (found?.tenantId) {
+        setWriteTenantId(found.tenantId);
+        localStorage.setItem(WRITE_TENANT_STORAGE_KEY, found.tenantId);
       }
     },
     [residents, activeTenantId]
@@ -388,11 +509,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const enablePushNotifications = useCallback(async () => {
-    if (!profile || !activeTenantId) {
+    if (!profile) {
       return { ok: false, reason: 'Inicia sesión primero.' };
     }
-    return requestAndRegisterFcmToken({ uid: profile.uid, tenantId: activeTenantId });
-  }, [profile, activeTenantId]);
+    const tokenTenantId = resolveWriteTenantId();
+    if (!tokenTenantId) {
+      return { ok: false, reason: 'No hay residencia asignada.' };
+    }
+    return requestAndRegisterFcmToken({ uid: profile.uid, tenantId: tokenTenantId });
+  }, [profile, resolveWriteTenantId]);
 
   const signOut = useCallback(async () => {
     if (profile) {
@@ -448,6 +573,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       tenants,
       activeTenant,
       activeTenantId,
+      scopeTenantIds,
+      isAllResidencesView,
+      writeTenantId: resolveWriteTenantId(),
+      resolveWriteTenantId,
       residents,
       selectedResident,
       selectedResidentId,
@@ -477,6 +606,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       tenants,
       activeTenant,
       activeTenantId,
+      scopeTenantIds,
+      isAllResidencesView,
+      writeTenantId,
+      resolveWriteTenantId,
       residents,
       selectedResident,
       selectedResidentId,

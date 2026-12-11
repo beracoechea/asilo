@@ -17,6 +17,7 @@ import { SearchableResidentPicker } from '../components/FormPickers';
 import {
   createPaymentRecord,
   markPaymentAsPaid,
+  subscribeMergedByTenant,
   subscribePayments,
 } from '../services/firestore';
 import type { PaymentMethod, PaymentRecord, PaymentStatus } from '../types';
@@ -45,9 +46,10 @@ const METHOD_LABELS: Record<PaymentMethod, string> = {
 export function PaymentsPage() {
   const {
     activeTenant,
-    activeTenantId,
     profile,
     residents,
+    scopeTenantIds,
+    resolveWriteTenantId,
     selectedResident,
     canEdit,
   } = useApp();
@@ -90,10 +92,14 @@ export function PaymentsPage() {
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (!activeTenantId) return;
+    if (!scopeTenantIds.length) return;
     if (isFamily && !targetResId) return;
-    return subscribePayments(activeTenantId, targetResId, setPayments);
-  }, [activeTenantId, isFamily, targetResId]);
+    return subscribeMergedByTenant(
+      scopeTenantIds,
+      (tid, emit) => subscribePayments(tid, targetResId, emit),
+      setPayments
+    );
+  }, [scopeTenantIds, isFamily, targetResId]);
 
   const totals = useMemo(() => {
     const paid = payments
@@ -224,13 +230,15 @@ export function PaymentsPage() {
 
   const handleCreatePayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeTenantId || !profile || !isAdmin) return;
+    if (!profile || !isAdmin) return;
     const res = residents.find((r) => r.id === (residentId || residents[0]?.id));
     if (!res) return;
+    const tenantId = resolveWriteTenantId(res.tenantId);
+    if (!tenantId) return;
     setSaving(true);
     try {
       await createPaymentRecord({
-        tenantId: activeTenantId,
+        tenantId,
         resident: res,
         periodLabel,
         concept,
@@ -495,12 +503,12 @@ export function PaymentsPage() {
                     {formatCurrency(pay.amount, pay.currency)}
                   </p>
 
-                  {isAdmin && pay.status !== 'paid' && activeTenantId && (
+                  {isAdmin && pay.status !== 'paid' && resolveWriteTenantId(pay.tenantId) && (
                     <button
                       type="button"
                       onClick={() =>
                         markPaymentAsPaid(
-                          activeTenantId,
+                          resolveWriteTenantId(pay.tenantId)!,
                           pay.id,
                           'transfer',
                           'Confirmado Admin'
@@ -632,12 +640,12 @@ export function PaymentsPage() {
                   </span>
                 </td>
                 <td className="px-3 py-2.5 text-right whitespace-nowrap space-x-1">
-                  {isAdmin && p.status !== 'paid' && activeTenantId && (
+                  {isAdmin && p.status !== 'paid' && resolveWriteTenantId(p.tenantId) && (
                     <button
                       type="button"
                       onClick={() =>
                         markPaymentAsPaid(
-                          activeTenantId,
+                          resolveWriteTenantId(p.tenantId)!,
                           p.id,
                           'transfer',
                           'Confirmado Admin'

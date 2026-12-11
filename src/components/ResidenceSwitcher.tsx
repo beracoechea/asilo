@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Building2, Check, ChevronsUpDown, Search } from 'lucide-react';
+import { Building2, Check, ChevronsUpDown, Layers, Search } from 'lucide-react';
+import { ALL_RESIDENCES_ID, isAllResidencesScope } from '../constants/tenants';
 import type { Tenant } from '../types';
 
 interface ResidenceSwitcherProps {
@@ -8,6 +9,8 @@ interface ResidenceSwitcherProps {
   onSelect: (tenantId: string) => void;
   /** Variante compacta para header móvil / barra superior */
   variant?: 'sidebar' | 'header';
+  /** Permite concentrado de todas las residencias asignadas */
+  allowAll?: boolean;
 }
 
 /** Selector de residencias estilo Odoo (company switcher): limpio, con búsqueda */
@@ -16,12 +19,17 @@ export function ResidenceSwitcher({
   activeTenantId,
   onSelect,
   variant = 'header',
+  allowAll = true,
 }: ResidenceSwitcherProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const rootRef = useRef<HTMLDivElement>(null);
 
-  const active = tenants.find((t) => t.id === activeTenantId) || tenants[0] || null;
+  const canSelectAll = allowAll && tenants.length > 1;
+  const isAll = canSelectAll && isAllResidencesScope(activeTenantId);
+  const active = isAll
+    ? null
+    : tenants.find((t) => t.id === activeTenantId) || tenants[0] || null;
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -59,6 +67,8 @@ export function ResidenceSwitcher({
   }
 
   const isHeader = variant === 'header';
+  const label = isAll ? 'Todas las residencias' : active?.name || 'Residencia';
+  const subLabel = isAll ? `${tenants.length} sedes · concentrado` : active?.code;
 
   return (
     <div ref={rootRef} className={`relative ${isHeader ? '' : 'w-full'}`}>
@@ -70,21 +80,21 @@ export function ResidenceSwitcher({
         aria-label="Cambiar de residencia"
         className={
           isHeader
-            ? 'inline-flex items-center gap-2 max-w-[220px] sm:max-w-xs px-2.5 py-1.5 rounded-xl hover:bg-cream-100 transition text-left'
+            ? 'inline-flex items-center gap-2 max-w-[240px] sm:max-w-xs px-2.5 py-1.5 rounded-xl hover:bg-cream-100 transition text-left'
             : 'w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-cream-50 border border-cream-200 hover:border-sage-300 transition text-left'
         }
       >
         <span className="min-w-0 flex items-center gap-2">
           <span className="w-7 h-7 rounded-lg bg-sage-100 text-sage-800 flex items-center justify-center shrink-0">
-            <Building2 className="w-3.5 h-3.5" />
+            {isAll ? <Layers className="w-3.5 h-3.5" /> : <Building2 className="w-3.5 h-3.5" />}
           </span>
           <span className="min-w-0">
             <span className="block text-sm font-extrabold text-ink truncate leading-tight">
-              {active?.name || 'Residencia'}
+              {label}
             </span>
-            {!isHeader && active?.code && (
+            {!isHeader && subLabel && (
               <span className="block text-[10px] font-bold text-ink-soft uppercase tracking-wider">
-                {active.code}
+                {subLabel}
               </span>
             )}
           </span>
@@ -100,7 +110,7 @@ export function ResidenceSwitcher({
         >
           <div className="px-3 pt-3 pb-2 border-b border-cream-100">
             <p className="text-[10px] font-extrabold uppercase tracking-wider text-ink-soft mb-2">
-              Cambiar de residencia
+              Residencias con acceso
             </p>
             {tenants.length > 4 && (
               <div className="relative">
@@ -116,25 +126,51 @@ export function ResidenceSwitcher({
               </div>
             )}
           </div>
-          <ul role="listbox" className="max-h-64 overflow-y-auto py-1">
+          <ul role="listbox" className="max-h-72 overflow-y-auto py-1">
+            {canSelectAll && (
+              <li role="option" aria-selected={isAll}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelect(ALL_RESIDENCES_ID);
+                    setOpen(false);
+                    setQuery('');
+                  }}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-left transition ${
+                    isAll ? 'bg-sage-50' : 'hover:bg-cream-50'
+                  }`}
+                >
+                  <span className="w-8 h-8 rounded-xl bg-sage-600 text-white flex items-center justify-center shrink-0">
+                    <Layers className="w-4 h-4" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-extrabold text-ink truncate">
+                      Todas las residencias
+                    </span>
+                    <span className="block text-[11px] text-ink-muted truncate">
+                      Concentrado de datos · {tenants.length} sedes
+                    </span>
+                  </span>
+                  {isAll && <Check className="w-4 h-4 text-sage-700 shrink-0" />}
+                </button>
+              </li>
+            )}
             {filtered.map((t) => {
-              const activeItem = t.id === activeTenantId;
+              const selected = !isAll && t.id === activeTenantId;
               return (
-                <li key={t.id}>
+                <li key={t.id} role="option" aria-selected={selected}>
                   <button
                     type="button"
-                    role="option"
-                    aria-selected={activeItem}
                     onClick={() => {
                       onSelect(t.id);
                       setOpen(false);
                       setQuery('');
                     }}
-                    className={`w-full px-3.5 py-2.5 flex items-center gap-3 text-left transition ${
-                      activeItem ? 'bg-sage-50' : 'hover:bg-cream-50'
+                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-left transition ${
+                      selected ? 'bg-sage-50' : 'hover:bg-cream-50'
                     }`}
                   >
-                    <span className="w-8 h-8 rounded-xl bg-sage-100 text-sage-800 flex items-center justify-center shrink-0">
+                    <span className="w-8 h-8 rounded-xl bg-cream-100 text-sage-800 flex items-center justify-center shrink-0">
                       <Building2 className="w-4 h-4" />
                     </span>
                     <span className="min-w-0 flex-1">
@@ -146,11 +182,16 @@ export function ResidenceSwitcher({
                         {t.address ? ` · ${t.address}` : ''}
                       </span>
                     </span>
-                    {activeItem && <Check className="w-4 h-4 text-sage-700 shrink-0" />}
+                    {selected && <Check className="w-4 h-4 text-sage-700 shrink-0" />}
                   </button>
                 </li>
               );
             })}
+            {filtered.length === 0 && (
+              <li className="px-3 py-4 text-xs text-ink-muted text-center">
+                Sin coincidencias
+              </li>
+            )}
           </ul>
         </div>
       )}

@@ -846,9 +846,33 @@ export function UsersManagementPage() {
               </div>
 
               <div className="p-4 rounded-2xl bg-cream-50 border border-cream-200 space-y-2.5">
-                <label className="text-xs font-extrabold uppercase tracking-wider text-ink block">
-                  Residencias Asignadas ({selectedTenantIds.length})
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-extrabold uppercase tracking-wider text-ink block">
+                    Residencias Asignadas ({selectedTenantIds.length})
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTenantIds(tenants.map((t) => t.id))}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-cream-200 text-[11px] font-bold text-sage-800 hover:bg-sage-50"
+                    >
+                      Seleccionar todas
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedTenantIds(tenants[0]?.id ? [tenants[0].id] : [])
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-white border border-cream-200 text-[11px] font-bold text-ink-muted hover:bg-cream-100"
+                    >
+                      Solo una
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[11px] text-ink-muted">
+                  Quien tenga varias residencias podrá abrir el concentrado de todas desde el
+                  selector del header. Los permisos Ver/Editar por módulo siguen editables abajo.
+                </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {tenants.map((t) => {
                     const checked = selectedTenantIds.includes(t.id);

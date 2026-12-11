@@ -21,6 +21,7 @@ import {
   createAdditionalTenantForAdmin,
   seedSampleClinicalData,
   subscribeMedications,
+  subscribeMergedByTenant,
   subscribePayments,
   updateTenantSettings,
 } from '../services/firestore';
@@ -37,6 +38,8 @@ export function AdminDashboardPage() {
     selectTenant,
     canEdit,
     canView,
+    scopeTenantIds,
+    isAllResidencesView,
   } = useApp();
 
   const canEditAdmin = canEdit('admin');
@@ -76,17 +79,29 @@ export function AdminDashboardPage() {
   }, [activeTenant]);
 
   useEffect(() => {
-    if (!activeTenantId) return;
-    const u1 = subscribeMedications(activeTenantId, null, setMedications);
-    const u2 = subscribePayments(activeTenantId, null, setPayments);
+    if (!scopeTenantIds.length) return;
+    const u1 = subscribeMergedByTenant(
+      scopeTenantIds,
+      (tid, emit) => subscribeMedications(tid, null, emit),
+      setMedications
+    );
+    const u2 = subscribeMergedByTenant(
+      scopeTenantIds,
+      (tid, emit) => subscribePayments(tid, null, emit),
+      setPayments
+    );
     return () => {
       u1();
       u2();
     };
-  }, [activeTenantId]);
+  }, [scopeTenantIds]);
 
   const handleSaveSede = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isAllResidencesView) {
+      setFeedback('Selecciona una residencia concreta para editar su configuración.');
+      return;
+    }
     if (!activeTenantId || !activeTenant || !canEditAdmin) return;
     setSavingSede(true);
     try {
@@ -132,6 +147,10 @@ export function AdminDashboardPage() {
   };
 
   const handleSeedDemo = async () => {
+    if (isAllResidencesView) {
+      setFeedback('Selecciona una residencia concreta para cargar datos demo.');
+      return;
+    }
     if (!activeTenantId || !profile || !canEditAdmin) return;
     setSeedingDemo(true);
     try {
@@ -271,7 +290,7 @@ export function AdminDashboardPage() {
       {tab === 'residences' && displayMode === 'cards' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {tenants.map((t) => {
-            const isSelected = t.id === activeTenantId;
+            const isSelected = !isAllResidencesView && t.id === activeTenantId;
             return (
               <button
                 key={t.id}
@@ -327,7 +346,7 @@ export function AdminDashboardPage() {
                 t.address,
                 t.phone,
                 t.capacity,
-                t.id === activeTenantId ? 'Sí' : 'No',
+                !isAllResidencesView && t.id === activeTenantId ? 'Sí' : 'No',
               ])
             )
           }
@@ -344,7 +363,7 @@ export function AdminDashboardPage() {
           </thead>
           <tbody className="divide-y divide-cream-200/80">
             {tenants.map((t, idx) => {
-              const isSelected = t.id === activeTenantId;
+              const isSelected = !isAllResidencesView && t.id === activeTenantId;
               return (
                 <tr
                   key={t.id}
@@ -396,7 +415,10 @@ export function AdminDashboardPage() {
             items={tenants.map((t) => ({
               label: `${t.name} (${t.code})`,
               value: t.capacity || 30,
-              tone: t.id === activeTenantId ? ('sage' as const) : ('amber' as const),
+              tone:
+                !isAllResidencesView && t.id === activeTenantId
+                  ? ('sage' as const)
+                  : ('amber' as const),
             }))}
             unit="camas"
           />
