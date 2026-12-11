@@ -32,6 +32,7 @@ export function AdminDashboardPage() {
   const {
     activeTenant,
     activeTenantId,
+    activeTenantIds,
     tenants,
     profile,
     residents,
@@ -290,7 +291,7 @@ export function AdminDashboardPage() {
       {tab === 'residences' && displayMode === 'cards' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {tenants.map((t) => {
-            const isSelected = !isAllResidencesView && t.id === activeTenantId;
+            const isSelected = activeTenantIds.includes(t.id);
             return (
               <button
                 key={t.id}
@@ -346,7 +347,7 @@ export function AdminDashboardPage() {
                 t.address,
                 t.phone,
                 t.capacity,
-                !isAllResidencesView && t.id === activeTenantId ? 'Sí' : 'No',
+                activeTenantIds.includes(t.id) ? 'Sí' : 'No',
               ])
             )
           }
@@ -363,7 +364,7 @@ export function AdminDashboardPage() {
           </thead>
           <tbody className="divide-y divide-cream-200/80">
             {tenants.map((t, idx) => {
-              const isSelected = !isAllResidencesView && t.id === activeTenantId;
+              const isSelected = activeTenantIds.includes(t.id);
               return (
                 <tr
                   key={t.id}
@@ -415,10 +416,9 @@ export function AdminDashboardPage() {
             items={tenants.map((t) => ({
               label: `${t.name} (${t.code})`,
               value: t.capacity || 30,
-              tone:
-                !isAllResidencesView && t.id === activeTenantId
-                  ? ('sage' as const)
-                  : ('amber' as const),
+              tone: activeTenantIds.includes(t.id)
+                ? ('sage' as const)
+                : ('amber' as const),
             }))}
             unit="camas"
           />

@@ -530,10 +530,10 @@ export function UsersManagementPage() {
                   <button
                     type="button"
                     onClick={() => openEditUserModal(u)}
-                    className="btn-secondary !min-h-[42px] !py-2 !px-4 text-xs shrink-0 self-start lg:self-center"
+                    className="btn-primary !min-h-[42px] !py-2 !px-4 text-xs shrink-0 self-start lg:self-center"
                   >
-                    <Edit3 className="w-4 h-4 text-sage-700" />
-                    Configurar Permisos y Residencias
+                    <Edit3 className="w-4 h-4" />
+                    Editar permisos
                   </button>
                 )}
               </div>
@@ -661,9 +661,10 @@ export function UsersManagementPage() {
                         <button
                           type="button"
                           onClick={() => openEditUserModal(u)}
-                          className="px-2.5 py-1 rounded-lg bg-cream-100 text-ink font-bold hover:bg-cream-200"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sage-600 text-white text-[11px] font-extrabold hover:bg-sage-700 transition"
                         >
-                          Permisos
+                          <Edit3 className="w-3.5 h-3.5" />
+                          Editar permisos
                         </button>
                       ) : (
                         <span className="text-[10px] font-bold text-amber-800">
@@ -870,8 +871,9 @@ export function UsersManagementPage() {
                   </div>
                 </div>
                 <p className="text-[11px] text-ink-muted">
-                  Quien tenga varias residencias podrá abrir el concentrado de todas desde el
-                  selector del header. Los permisos Ver/Editar por módulo siguen editables abajo.
+                  Puedes marcar varias residencias a la vez. Quien tenga más de una podrá
+                  activarlas juntas en el selector del header (checkboxes). Los permisos
+                  Ver/Editar por módulo se editan abajo.
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {tenants.map((t) => {

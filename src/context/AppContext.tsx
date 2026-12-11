@@ -56,11 +56,14 @@ interface AppContextValue {
   canEdit: (moduleKey: AppModuleKey) => boolean;
   tenants: Tenant[];
   activeTenant: Tenant | null;
+  /** Primera residencia del alcance (compatibilidad) */
   activeTenantId: string | null;
-  /** IDs de residencia en el alcance actual (1 o todas las asignadas) */
+  /** Residencias activas en el concentrado (selección múltiple) */
+  activeTenantIds: string[];
+  /** IDs de residencia en el alcance actual */
   scopeTenantIds: string[];
   isAllResidencesView: boolean;
-  /** Residencia concreta para altas/escrituras cuando el alcance es "todas" */
+  /** Residencia concreta para altas/escrituras cuando hay varias activas */
   writeTenantId: string | null;
   resolveWriteTenantId: (preferredTenantId?: string | null) => string | null;
   residents: Resident[];
@@ -73,7 +76,12 @@ interface AppContextValue {
   isOnline: boolean;
   loadingAuth: boolean;
   needsBootstrap: boolean;
+  /** Deja solo esa residencia activa (p. ej. al editar configuración) */
   selectTenant: (tenantId: string) => void;
+  /** Activa/desactiva una residencia en el concentrado (checkbox) */
+  toggleTenantInScope: (tenantId: string) => void;
+  /** Activa todas las residencias asignadas */
+  selectAllTenantsInScope: () => void;
   selectResident: (residentId: string) => void;
   signInWithGoogle: () => Promise<SessionHydrationResult>;
   sendPhoneOtp: (
@@ -100,8 +108,42 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | undefined>(undefined);
 
 const ACTIVE_TENANT_STORAGE_KEY = 'asilocare_active_tenant_id';
+const ACTIVE_TENANT_IDS_STORAGE_KEY = 'asilocare_active_tenant_ids';
 const WRITE_TENANT_STORAGE_KEY = 'asilocare_write_tenant_id';
 const ACTIVE_RESIDENT_STORAGE_KEY = 'asilocare_selected_resident_id';
+
+function persistActiveTenantIds(ids: string[]) {
+  localStorage.setItem(ACTIVE_TENANT_IDS_STORAGE_KEY, JSON.stringify(ids));
+  if (ids.length === 1) {
+    localStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, ids[0]);
+  } else if (ids.length > 1) {
+    localStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, ALL_RESIDENCES_ID);
+  }
+}
+
+function loadActiveTenantIds(availableIds: string[], role: string): string[] {
+  const raw = localStorage.getItem(ACTIVE_TENANT_IDS_STORAGE_KEY);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        const filtered = parsed.filter(
+          (id): id is string => typeof id === 'string' && availableIds.includes(id)
+        );
+        if (filtered.length) return filtered;
+      }
+    } catch {
+      // ignore corrupt storage
+    }
+  }
+
+  const legacy = localStorage.getItem(ACTIVE_TENANT_STORAGE_KEY);
+  if (legacy === ALL_RESIDENCES_ID && role !== 'family' && availableIds.length > 1) {
+    return availableIds;
+  }
+  if (legacy && availableIds.includes(legacy)) return [legacy];
+  return availableIds[0] ? [availableIds[0]] : [];
+}
 
 function buildAllResidencesTenant(tenantsList: Tenant[]): Tenant {
   return {
@@ -142,13 +184,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [profile, setProfile] = useState<AppUser | null>(null);
   const [tenants, setTenants] = useState<Tenant[]>([]);
-  const [activeTenantId, setActiveTenantId] = useState<string | null>(() =>
-    localStorage.getItem(ACTIVE_TENANT_STORAGE_KEY)
-  );
+  const [activeTenantIds, setActiveTenantIds] = useState<string[]>([]);
   const [writeTenantId, setWriteTenantId] = useState<string | null>(() =>
     localStorage.getItem(WRITE_TENANT_STORAGE_KEY)
   );
   const [activeTenant, setActiveTenant] = useState<Tenant | null>(null);
+  const activeTenantId = activeTenantIds[0] || null;
   const [residents, setResidents] = useState<Resident[]>([]);
   const [selectedResidentId, setSelectedResidentId] = useState<string | null>(() =>
     localStorage.getItem(ACTIVE_RESIDENT_STORAGE_KEY)
@@ -182,26 +223,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setTenants(userTenants);
 
     const availableIds = userTenants.map((t) => t.id);
-    const savedTid = localStorage.getItem(ACTIVE_TENANT_STORAGE_KEY);
-    const canUseAll =
-      userDoc.role !== 'family' && availableIds.length > 1;
-    const validTid =
-      savedTid === ALL_RESIDENCES_ID && canUseAll
-        ? ALL_RESIDENCES_ID
-        : savedTid && availableIds.includes(savedTid)
-          ? savedTid
-          : availableIds[0] || userDoc.tenantIds[0] || null;
+    const nextActiveIds =
+      userDoc.role === 'family'
+        ? availableIds[0]
+          ? [availableIds[0]]
+          : []
+        : loadActiveTenantIds(availableIds, userDoc.role);
 
-    setActiveTenantId(validTid);
-    if (validTid) {
-      localStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, validTid);
-    }
+    setActiveTenantIds(nextActiveIds);
+    persistActiveTenantIds(nextActiveIds);
 
     const savedWriteTid = localStorage.getItem(WRITE_TENANT_STORAGE_KEY);
     const nextWriteTid =
       savedWriteTid && availableIds.includes(savedWriteTid)
         ? savedWriteTid
-        : availableIds[0] || null;
+        : nextActiveIds[0] || availableIds[0] || null;
     setWriteTenantId(nextWriteTid);
     if (nextWriteTid) {
       localStorage.setItem(WRITE_TENANT_STORAGE_KEY, nextWriteTid);
@@ -280,29 +316,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, [hydrateUserSession, applyUserDoc]);
 
-  const isAllResidencesView = useMemo(
-    () => isAllResidencesScope(activeTenantId) && profile?.role !== 'family',
-    [activeTenantId, profile?.role]
-  );
-
   const scopeTenantIds = useMemo(() => {
     if (!profile) return [];
-    if (isAllResidencesView) return tenants.map((t) => t.id);
-    if (activeTenantId && !isAllResidencesScope(activeTenantId)) return [activeTenantId];
+    const available = new Set(tenants.map((t) => t.id));
+    const selected = activeTenantIds.filter((id) => available.has(id));
+    if (selected.length) return selected;
     return tenants[0]?.id ? [tenants[0].id] : [];
-  }, [profile, isAllResidencesView, tenants, activeTenantId]);
+  }, [profile, tenants, activeTenantIds]);
+
+  const isAllResidencesView = scopeTenantIds.length > 1;
 
   // Escucha en tiempo real de la residencia activa (o concentrado)
   useEffect(() => {
-    if (!activeTenantId || !profile) {
+    if (!profile || scopeTenantIds.length === 0) {
       setActiveTenant(null);
       return;
     }
-    if (isAllResidencesScope(activeTenantId)) {
-      setActiveTenant(buildAllResidencesTenant(tenants));
+    if (scopeTenantIds.length > 1) {
+      const scoped = tenants.filter((t) => scopeTenantIds.includes(t.id));
+      setActiveTenant(buildAllResidencesTenant(scoped.length ? scoped : tenants));
       return;
     }
-    const unsub = subscribeTenant(activeTenantId, (tenant) => {
+
+    const onlyId = scopeTenantIds[0];
+    const unsub = subscribeTenant(onlyId, (tenant) => {
       setActiveTenant(tenant);
       if (tenant) {
         setTenants((prev) => {
@@ -312,7 +349,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     });
     return () => unsub();
-  }, [activeTenantId, profile, tenants]);
+  }, [profile, scopeTenantIds, tenants]);
 
   // Escucha en tiempo real de residentes permitidos (una sede o concentrado)
   useEffect(() => {
@@ -331,19 +368,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (profile.role === 'family' && sorted.length === 1) {
           setSelectedResidentId(sorted[0].id);
           localStorage.setItem(ACTIVE_RESIDENT_STORAGE_KEY, sorted[0].id);
-          if (
-            sorted[0].tenantId &&
-            sorted[0].tenantId !== activeTenantId &&
-            !isAllResidencesScope(activeTenantId)
-          ) {
-            setActiveTenantId(sorted[0].tenantId);
-            localStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, sorted[0].tenantId);
+          if (sorted[0].tenantId) {
+            setActiveTenantIds([sorted[0].tenantId]);
+            persistActiveTenantIds([sorted[0].tenantId]);
           }
         }
       }
     );
     return () => unsub();
-  }, [scopeTenantIds, profile, activeTenantId]);
+  }, [scopeTenantIds, profile]);
 
   // Escucha en tiempo real de notificaciones
   useEffect(() => {
@@ -402,13 +435,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const selectTenant = useCallback((tenantId: string) => {
-    setActiveTenantId(tenantId);
-    localStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, tenantId);
-    if (!isAllResidencesScope(tenantId)) {
-      setWriteTenantId(tenantId);
-      localStorage.setItem(WRITE_TENANT_STORAGE_KEY, tenantId);
+    if (isAllResidencesScope(tenantId)) {
+      setActiveTenantIds((prev) => {
+        const all = tenants.map((t) => t.id);
+        const next = all.length ? all : prev;
+        persistActiveTenantIds(next);
+        return next;
+      });
+      return;
     }
+    setActiveTenantIds([tenantId]);
+    persistActiveTenantIds([tenantId]);
+    setWriteTenantId(tenantId);
+    localStorage.setItem(WRITE_TENANT_STORAGE_KEY, tenantId);
+  }, [tenants]);
+
+  const toggleTenantInScope = useCallback((tenantId: string) => {
+    setActiveTenantIds((prev) => {
+      const has = prev.includes(tenantId);
+      let next = has ? prev.filter((id) => id !== tenantId) : [...prev, tenantId];
+      if (next.length === 0) next = [tenantId];
+      persistActiveTenantIds(next);
+      return next;
+    });
+    setWriteTenantId(tenantId);
+    localStorage.setItem(WRITE_TENANT_STORAGE_KEY, tenantId);
   }, []);
+
+  const selectAllTenantsInScope = useCallback(() => {
+    const all = tenants.map((t) => t.id);
+    if (!all.length) return;
+    setActiveTenantIds(all);
+    persistActiveTenantIds(all);
+  }, [tenants]);
 
   const resolveWriteTenantId = useCallback(
     (preferredTenantId?: string | null) => {
@@ -418,12 +477,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (writeTenantId && tenants.some((t) => t.id === writeTenantId)) {
         return writeTenantId;
       }
-      if (activeTenantId && !isAllResidencesScope(activeTenantId)) {
-        return activeTenantId;
-      }
+      if (scopeTenantIds[0]) return scopeTenantIds[0];
       return tenants[0]?.id || null;
     },
-    [writeTenantId, tenants, activeTenantId]
+    [writeTenantId, tenants, scopeTenantIds]
   );
 
   const selectResident = useCallback(
@@ -431,21 +488,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setSelectedResidentId(residentId);
       localStorage.setItem(ACTIVE_RESIDENT_STORAGE_KEY, residentId);
       const found = residents.find((r) => r.id === residentId);
-      if (
-        found?.tenantId &&
-        found.tenantId !== activeTenantId &&
-        !isAllResidencesScope(activeTenantId)
-      ) {
-        setActiveTenantId(found.tenantId);
-        localStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, found.tenantId);
-        setWriteTenantId(found.tenantId);
-        localStorage.setItem(WRITE_TENANT_STORAGE_KEY, found.tenantId);
-      } else if (found?.tenantId) {
-        setWriteTenantId(found.tenantId);
-        localStorage.setItem(WRITE_TENANT_STORAGE_KEY, found.tenantId);
-      }
+      if (!found?.tenantId) return;
+
+      setWriteTenantId(found.tenantId);
+      localStorage.setItem(WRITE_TENANT_STORAGE_KEY, found.tenantId);
+
+      // En concentrado multi-sede no forzamos salir del alcance;
+      // solo si hay una sola activa y pertenece a otra sede, alineamos.
+      setActiveTenantIds((prev) => {
+        if (prev.length === 1 && prev[0] !== found.tenantId) {
+          persistActiveTenantIds([found.tenantId]);
+          return [found.tenantId];
+        }
+        return prev;
+      });
     },
-    [residents, activeTenantId]
+    [residents]
   );
 
   const signInWithGoogle = useCallback(async () => {
@@ -501,8 +559,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setProfile(result.user);
       setTenants([result.tenant]);
       setActiveTenant(result.tenant);
-      setActiveTenantId(result.tenant.id);
-      localStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, result.tenant.id);
+      setActiveTenantIds([result.tenant.id]);
+      persistActiveTenantIds([result.tenant.id]);
+      setWriteTenantId(result.tenant.id);
+      localStorage.setItem(WRITE_TENANT_STORAGE_KEY, result.tenant.id);
       return result;
     },
     []
@@ -573,6 +633,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       tenants,
       activeTenant,
       activeTenantId,
+      activeTenantIds,
       scopeTenantIds,
       isAllResidencesView,
       writeTenantId: resolveWriteTenantId(),
@@ -588,6 +649,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       loadingAuth,
       needsBootstrap,
       selectTenant,
+      toggleTenantInScope,
+      selectAllTenantsInScope,
       selectResident,
       signInWithGoogle,
       sendPhoneOtp,
@@ -606,6 +669,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       tenants,
       activeTenant,
       activeTenantId,
+      activeTenantIds,
       scopeTenantIds,
       isAllResidencesView,
       writeTenantId,
@@ -620,6 +684,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       loadingAuth,
       needsBootstrap,
       selectTenant,
+      toggleTenantInScope,
+      selectAllTenantsInScope,
       selectResident,
       signInWithGoogle,
       sendPhoneOtp,

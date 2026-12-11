@@ -49,8 +49,10 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
     canView,
     tenants,
     activeTenant,
-    activeTenantId,
+    activeTenantIds,
     selectTenant,
+    toggleTenantInScope,
+    selectAllTenantsInScope,
     residents,
     selectedResident,
     unreadNotificationsCount,
@@ -229,8 +231,10 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           {profile.role !== 'family' && (
             <ResidenceSwitcher
               tenants={tenants}
-              activeTenantId={activeTenantId}
-              onSelect={selectTenant}
+              activeTenantIds={activeTenantIds}
+              onToggle={toggleTenantInScope}
+              onSelectAll={selectAllTenantsInScope}
+              onSelectOnly={selectTenant}
               variant="sidebar"
             />
           )}
@@ -276,8 +280,10 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
                   {profile.role !== 'family' ? (
                     <ResidenceSwitcher
                       tenants={tenants}
-                      activeTenantId={activeTenantId}
-                      onSelect={selectTenant}
+                      activeTenantIds={activeTenantIds}
+                      onToggle={toggleTenantInScope}
+                      onSelectAll={selectAllTenantsInScope}
+                      onSelectOnly={selectTenant}
                       variant="header"
                     />
                   ) : (
